@@ -1,0 +1,60 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/cyime-protocol",
+    "crates/cyime-core",
+    "crates/cyime-rime-sys",
+    "crates/cyime-config",
+    "crates/cyime-ipc",
+    "crates/cyime-models",
+    "crates/cyime-backup",
+    "crates/cyime-media-speech",
+    "crates/cyime-replay",
+    "crates/cyime-cli",
+    "crates/xtask",
+]
+
+[workspace.package]
+version = "1.16.12"
+edition = "2021"
+license = "GPL-3.0-only"
+rust-version = "1.83"
+repository = "https://github.com//"
+
+[workspace.dependencies]
+cyime-protocol = { path = "crates/cyime-protocol" }
+cyime-core = { path = "crates/cyime-core" }
+cyime-rime-sys = { path = "crates/cyime-rime-sys" }
+cyime-config = { path = "crates/cyime-config" }
+cyime-ipc = { path = "crates/cyime-ipc" }
+cyime-models = { path = "crates/cyime-models" }
+cyime-backup = { path = "crates/cyime-backup" }
+cyime-media-speech = { path = "crates/cyime-media-speech" }
+cyime-replay = { path = "crates/cyime-replay" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+sha2 = "0.10"
+thiserror = "1.0"
+anyhow = "1.0"
+clap = { version = "4.5", features = ["derive"] }
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
+ureq = { version = "2.10", default-features = false, features = ["tls"] }
+rand = "0.8"
+unicode-segmentation = "1.12"
+tempfile = "3.14"
+fs2 = "0.4"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+libc = "0.2"
+serde_yaml = "0.9"
+regex = "1"
+walkdir = "2"
+hound = "3.5"
+cc = "1.2"
+
+[profile.release]
+opt-level = 2
+debug = false
+lto = false
+strip = "debuginfo"

@@ -1,0 +1,350 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cyime.dev/schemas/model-catalog.schema.json",
+  "title": "CyIME Linux 模型目录",
+  "description": "桌面端口径（方案 v3.2）的模型目录格式，与 crates/cyime-models 的 ModelCatalog/ModelEntry 对应。只允许：语音识别（speech）、标点（punctuation）、联想（association）、26 键整句重排（sentence_rescore，且仅 t9_rerank.onnx + t9_rerank.vocab + t9_ngram.lm）、候选释义（candidate_gloss）、可选离线翻译（translation）。T9 专用 ONNX、OCR、手写、滑行、发言者/字幕、旧 t9_sentence.onnx、软键盘与手机端模型条目会被 cyime-models 的目录校验拒绝，本 schema 通过禁用标记枚举与之呼应。",
+  "type": "object",
+  "required": [
+    "schema",
+    "models"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "format": "uri"
+    },
+    "schema": {
+      "type": "integer",
+      "const": 1,
+      "description": "目录格式版本，当前为 1。"
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "目录最后更新时间（RFC 3339）。"
+    },
+    "notes": {
+      "type": "string",
+      "description": "可选的人类可读说明。"
+    },
+    "models": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/modelEntry"
+      }
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-fA-F0-9]{64}$"
+    },
+    "sha256OrEmpty": {
+      "type": "string",
+      "pattern": "^([a-fA-F0-9]{64})?$"
+    },
+    "relativePath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "allOf": [
+        {
+          "not": {
+            "pattern": "^/"
+          }
+        },
+        {
+          "not": {
+            "pattern": "\\\\"
+          }
+        },
+        {
+          "not": {
+            "pattern": "(^|/)\\.\\.?(/|$)"
+          }
+        },
+        {
+          "not": {
+            "pattern": "//"
+          }
+        }
+      ],
+      "description": "相对 POSIX 路径：不以 / 开头，不含反斜杠、NUL 或 . / .. 路径段。"
+    },
+    "url": {
+      "type": "string",
+      "pattern": "^(https?|file)://\\S+$",
+      "description": "http://、https:// 或 file:// 地址，不得包含空白或控制字符。"
+    },
+    "fileDownload": {
+      "type": "object",
+      "required": [
+        "file",
+        "sha256",
+        "size_bytes"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/relativePath"
+            },
+            {
+              "$ref": "#/$defs/forbiddenText"
+            }
+          ]
+        },
+        "urls": {
+          "type": "array",
+          "items": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/url"
+              },
+              {
+                "$ref": "#/$defs/forbiddenText"
+              }
+            ]
+          }
+        },
+        "mirrors": {
+          "type": "array",
+          "items": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/url"
+              },
+              {
+                "$ref": "#/$defs/forbiddenText"
+              }
+            ]
+          }
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "description": "逐文件下载描述；文件清单模式（downloads 非空）下每个文件都有自己的 sha256 与大小。"
+    },
+    "modelEntry": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "version",
+        "category",
+        "runtime"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+          "description": "模型唯一标识：1..=64 位小写字母、数字、- 或 _。",
+          "not": {
+            "$ref": "#/$defs/forbiddenText"
+          }
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "not": {
+            "$ref": "#/$defs/forbiddenText"
+          }
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._+-]{1,64}$",
+          "description": "模型版本（下载缓存与安装目录名），如 2365baeacb50。",
+          "not": {
+            "$ref": "#/$defs/forbiddenText"
+          }
+        },
+        "category": {
+          "enum": [
+            "speech",
+            "punctuation",
+            "association",
+            "sentence_rescore",
+            "candidate_gloss",
+            "translation"
+          ],
+          "description": "只允许桌面端类别；T9 整句重排仅限 sentence_rescore。"
+        },
+        "runtime": {
+          "type": "string",
+          "minLength": 1,
+          "description": "推理运行时，如 sherpa-onnx、librime+cyime-t9ngram。",
+          "not": {
+            "$ref": "#/$defs/forbiddenText"
+          }
+        },
+        "description": {
+          "type": "string",
+          "default": "",
+          "not": {
+            "$ref": "#/$defs/forbiddenText"
+          }
+        },
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/relativePath"
+              },
+              {
+                "$ref": "#/$defs/forbiddenText"
+              }
+            ]
+          },
+          "description": "该模型安装后应存在的文件清单（相对模型目录）。"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "单文件/整包下载时可选的汇总大小。"
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256OrEmpty",
+          "default": "",
+          "description": "单文件/整包下载时的整体 sha256；文件清单模式可留空，由 downloads/file_hashes 提供逐文件校验。"
+        },
+        "urls": {
+          "type": "array",
+          "items": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/url"
+              },
+              {
+                "$ref": "#/$defs/forbiddenText"
+              }
+            ]
+          },
+          "default": []
+        },
+        "mirrors": {
+          "type": "array",
+          "items": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/url"
+              },
+              {
+                "$ref": "#/$defs/forbiddenText"
+              }
+            ]
+          },
+          "default": []
+        },
+        "archive": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null,
+          "description": "单文件归档格式：zip 或 null。"
+        },
+        "file_hashes": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/sha256"
+          },
+          "default": {},
+          "description": "按文件名的 sha256 映射（文件清单模式）。key 为相对路径。"
+        },
+        "downloads": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/fileDownload"
+          },
+          "default": []
+        },
+        "bundled": {
+          "type": "boolean",
+          "default": false,
+          "description": "随输入法安装包内置的模型；按 file_hashes 校验，不下载/不复制/不可卸载。"
+        },
+        "disabled": {
+          "type": "boolean",
+          "const": false,
+          "default": false,
+          "description": "禁用条目（true）会被目录校验拒绝。"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "category": {
+                "const": "sentence_rescore"
+              }
+            },
+            "required": [
+              "category"
+            ]
+          },
+          "then": {
+            "properties": {
+              "files": {
+                "items": {
+                  "enum": [
+                    "t9_rerank.onnx",
+                    "t9_rerank.vocab",
+                    "t9_ngram.lm"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "not": {
+              "properties": {
+                "category": {
+                  "const": "sentence_rescore"
+                }
+              },
+              "required": [
+                "category"
+              ]
+            }
+          },
+          "then": {
+            "properties": {
+              "files": {
+                "items": {
+                  "allOf": [
+                    {
+                      "not": {
+                        "pattern": "[Tt]9|[Tt]9_rerank|[Tt]9_ngram"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "forbiddenText": {
+      "description": "目录校验（cyime-models）会以不区分大小写的方式拒绝任何字段包含这些桌面禁用标记的条目：T9 专用/手机端模型与能力（t9_sentence、t9_pinyin、t9_layout、t9_glide、ocr、handwriting、ochwpro、glide、speaker、caption、soft_keyboard、softkeyboard、flick、vibrator、formula、gamepad、elder_preset、windows_sync、device_pairing、remote_typing、sms_verification、sms_receiver、non26_sentence_rerank、android、harmony、iphone、phone、mobile）。",
+      "type": "string",
+      "not": {
+        "pattern": "[Tt]9_sentence|[Tt]9_pinyin|[Tt]9_layout|[Tt]9_glide|[Oo][Cc][Rr]|[Hh]andwriting|[Oo][Cc][Hh][Ww][Pp][Rr][Oo]|[Gg]lide|[Ss]peaker|[Cc]aption|[Ss]oft_?keyboard|[Ff]lick|[Vv]ibrator|[Ff]ormula|[Gg]amepad|[Ee]lder_preset|[Ww]indows_sync|[Dd]evice_pairing|[Rr]emote_typing|[Ss][Mm][Ss]_[Vv]erification|[Ss][Mm][Ss]_[Rr]eceiver|[Nn]on26_sentence_rerank|[Aa]ndroid|[Hh]armony|[Ii]phone|[Pp]hone|[Mm]obile"
+      }
+    }
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "kind": "cyime-portable",
+  "schema": 1,
+  "source": "cyime-linux-test-fixture",
+  "cyime_version": "1.16.12",
+  "created_at": "2026-01-01T00:00:00Z",
+  "settings": {
+    "format": "cyime-linux-settings-v1",
+    "toml": "schema = \"rime_ice\"\npage_size = 9\n\n[candidate]\npage_size = 9\ndigits_select = false\n"
+  },
+  "speech_tuning": {
+    "hotwords": [
+      "小码",
+      "CyIME"
+    ]
+  },
+  "user_dict": {
+    "version": 1,
+    "entries": [
+      {
+        "word": "你好",
+        "pinyin": "ni hao",
+        "weight": 5
+      }
+    ]
+  },
+  "legacy": {
+    "cyime_keys": {
+      "keyboard_layout": "qwerty",
+      "gesture_typing": true
+    },
+    "ignored": [
+      "keyboard_layout",
+      "gesture_typing"
+    ]
+  }
+}

@@ -1,0 +1,20 @@
+[package]
+name = "cyime-models"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Desktop model catalog, verified downloads and atomic model installation for CyIME Linux"
+
+[dependencies]
+cyime-protocol = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+ureq = { version = "2.10", default-features = false }
+chrono = { workspace = true }
+walkdir = { workspace = true }
+zip = { workspace = true }
+tempfile = { workspace = true }
+rand = { workspace = true }
+

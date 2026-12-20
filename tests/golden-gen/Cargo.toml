@@ -1,0 +1,13 @@
+[package]
+name = "cyime-golden-gen"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Records the CyIME golden corpus from the real builtin engine and verifies it via cyime-replay"
+
+[workspace]
+
+[dependencies]
+cyime-protocol = { path = "../../crates/cyime-protocol" }
+cyime-replay = { path = "../../crates/cyime-replay" }
+serde_json = "1.0"

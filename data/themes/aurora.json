@@ -1,0 +1,40 @@
+{
+  "id": "aurora",
+  "name": "Aurora",
+  "dark": true,
+  "colors": {
+    "bg": "#12161F",
+    "fg": "#E6EDF7",
+    "border": "#2B3546",
+    "accent": "#5EC8F2",
+    "accent_fg": "#06131C",
+    "candidate_bg": "#1A2130",
+    "candidate_fg": "#D6E0EE",
+    "highlight_bg": "#274A63",
+    "highlight_fg": "#FFFFFF",
+    "comment_fg": "#8A97AB",
+    "preedit_fg": "#9FD8F5",
+    "panel_shadow": "#99000000",
+    "error": "#FF6B7A"
+  },
+  "radius": {
+    "panel": 14,
+    "candidate": 8
+  },
+  "metrics": {
+    "panel_padding": 10,
+    "candidate_gap": 6,
+    "font_size": 15,
+    "candidate_font_size": 15
+  },
+  "fonts": {
+    "family": "Noto Sans CJK SC",
+    "fallback": ["Source Han Sans SC", "Microsoft YaHei", "WenQuanYi Micro Hei", "sans-serif"]
+  },
+  "opacity": 0.96,
+  "shadow": {
+    "blur": 24,
+    "offset_y": 6,
+    "color": "#80000000"
+  }
+}

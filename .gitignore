@@ -1,0 +1,15 @@
+# Build outputs (workspace, nested addon/UI builds, golden generator)
+/target
+/target-work
+**/target-work/
+**/build/
+/tests/golden-gen/target/
+*.swp
+*.tmp
+.cache/
+.agent-teams/
+__pycache__/
+*.pyc
+*.pyo
+*.profraw
+.DS_Store

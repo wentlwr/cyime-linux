@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=CyIME Control Center
+Name[zh_CN]=CyIME 控制中心
+Comment=Configure CyIME input method and themes
+Comment[zh_CN]=配置 CyIME 输入法与主题
+Exec=cyime-control-center
+Icon=cyime
+Terminal=false
+Categories=Settings;Utility;
+Keywords=IME;input;fcitx;theme;
+Keywords[zh_CN]=输入法;主题;
+StartupNotify=true

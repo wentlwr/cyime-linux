@@ -1,0 +1,40 @@
+{
+  "id": "paper",
+  "name": "Paper",
+  "dark": false,
+  "colors": {
+    "bg": "#FAF6EE",
+    "fg": "#2B2A26",
+    "border": "#D9D0BE",
+    "accent": "#B5651D",
+    "accent_fg": "#FFFFFF",
+    "candidate_bg": "#F2EBDD",
+    "candidate_fg": "#3A3832",
+    "highlight_bg": "#E8D3B0",
+    "highlight_fg": "#2B2A26",
+    "comment_fg": "#8A8172",
+    "preedit_fg": "#9A5A1E",
+    "panel_shadow": "#33000000",
+    "error": "#C0392B"
+  },
+  "radius": {
+    "panel": 10,
+    "candidate": 6
+  },
+  "metrics": {
+    "panel_padding": 10,
+    "candidate_gap": 6,
+    "font_size": 15,
+    "candidate_font_size": 15
+  },
+  "fonts": {
+    "family": "Noto Serif CJK SC",
+    "fallback": ["Source Han Serif SC", "Songti SC", "Noto Sans CJK SC", "serif"]
+  },
+  "opacity": 0.98,
+  "shadow": {
+    "blur": 14,
+    "offset_y": 3,
+    "color": "#40000000"
+  }
+}

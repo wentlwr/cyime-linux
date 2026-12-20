@@ -1,0 +1,42 @@
+[package]
+name = "cyime-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "cyime command line, daemon host and control client for CyIME Linux"
+
+[lib]
+name = "cyime_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cyime"
+path = "src/main.rs"
+
+[features]
+default = ["sherpa"]
+# 离线模式：禁止所有在线下载/联网请求（也可通过 --offline 或 CYIME_OFFLINE=1 启用）。
+offline = []
+# 语音：转发 sherpa 特性到 cyime-media-speech（默认启用真实 sherpa-onnx 后端；CYIME_FIXTURE_TEXT 可切换 fixture）
+sherpa = ["cyime-media-speech/sherpa"]
+
+[dependencies]
+cyime-protocol = { workspace = true }
+cyime-core = { workspace = true }
+cyime-config = { workspace = true }
+cyime-ipc = { workspace = true }
+cyime-models = { workspace = true }
+cyime-backup = { workspace = true }
+cyime-media-speech = { workspace = true }
+cyime-replay = { workspace = true }
+clap = { version = "=4.5.23", features = ["derive"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+fs2 = { workspace = true }
+chrono = { workspace = true }
+libc = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+serde_json = { workspace = true }

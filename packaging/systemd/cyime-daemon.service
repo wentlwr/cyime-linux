@@ -1,0 +1,35 @@
+[Unit]
+Description=CyIME input method daemon
+Documentation=man:cyime(1)
+PartOf=graphical-session.target
+After=graphical-session.target
+ConditionEnvironment=XDG_SESSION_TYPE
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/cyime daemon
+RuntimeDirectory=cyime
+RuntimeDirectoryMode=0700
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=-%h/.local/share/cyime -%h/.config/cyime -%h/.cache/cyime -%h/.local/state/cyime -%t/cyime
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=graphical-session.target

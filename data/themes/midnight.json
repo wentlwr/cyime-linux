@@ -1,0 +1,40 @@
+{
+  "id": "midnight",
+  "name": "Midnight",
+  "dark": true,
+  "colors": {
+    "bg": "#0B0D12",
+    "fg": "#D8DEE9",
+    "border": "#222733",
+    "accent": "#9B7BF2",
+    "accent_fg": "#0D0918",
+    "candidate_bg": "#141822",
+    "candidate_fg": "#C9D1DE",
+    "highlight_bg": "#3A2E63",
+    "highlight_fg": "#FFFFFF",
+    "comment_fg": "#7B8394",
+    "preedit_fg": "#BBA8F7",
+    "panel_shadow": "#CC000000",
+    "error": "#FF7A85"
+  },
+  "radius": {
+    "panel": 12,
+    "candidate": 8
+  },
+  "metrics": {
+    "panel_padding": 10,
+    "candidate_gap": 6,
+    "font_size": 15,
+    "candidate_font_size": 14
+  },
+  "fonts": {
+    "family": "Noto Sans CJK SC",
+    "fallback": ["Source Han Sans SC", "WenQuanYi Micro Hei", "sans-serif"]
+  },
+  "opacity": 0.94,
+  "shadow": {
+    "blur": 28,
+    "offset_y": 8,
+    "color": "#99000000"
+  }
+}

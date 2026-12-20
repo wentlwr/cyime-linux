@@ -1,0 +1,60 @@
+# Maintainer: CyIME Linux Port <cyime@localhost>
+# 本地构建：先在仓库根生成源码包：
+#   git archive --format=tar.gz --prefix=cyime-1.16.12/ -o cyime-1.16.12.tar.gz HEAD
+#   cp cyime-1.16.12.tar.gz packaging/arch/ && cd packaging/arch && makepkg -si
+pkgname=cyime
+pkgver=1.16.12
+pkgrel=1
+pkgdesc="CyIME 输入法（Fcitx5 + Qt6/QML + Rust core）"
+arch=('x86_64' 'aarch64')
+url="https://github.com//"
+license=('GPL-3.0-only')
+depends=(
+    'fcitx5'
+    'qt6-declarative'
+    'hicolor-icon-theme'
+)
+optdepends=(
+    'librime: Rime 引擎支持'
+    'fcitx5-qt: Qt 应用前端'
+    'fcitx5-gtk: GTK 应用前端'
+)
+makedepends=(
+    'cargo'
+    'cmake'
+    'ninja'
+    'pkgconf'
+    'clang'
+    'qt6-base'
+    'qt6-declarative'
+    'fcitx5'
+)
+source=("${pkgname}-${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+    cd "${pkgname}-${pkgver}"
+    export CARGO_TARGET_DIR="${srcdir}/target"
+    cargo build --release --locked --workspace --exclude xtask
+    cargo build --release -p cyime-core --features ffi
+    cmake -S addon/fcitx5-cyime -B addon/fcitx5-cyime/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+    cmake --build addon/fcitx5-cyime/build
+    cmake -S addon/fcitx5-cyime-ui -B addon/fcitx5-cyime-ui/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+    cmake --build addon/fcitx5-cyime-ui/build
+    cmake -S ui/control-center -B ui/control-center/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+    cmake --build ui/control-center/build
+}
+
+package() {
+    cd "${pkgname}-${pkgver}"
+    DESTDIR="${pkgdir}" \
+    CYIME_BUILD_DIR="${srcdir}/target/release" \
+    CYIME_LIBDIR="lib" \
+    ./packaging/debian/install.sh
+
+    # 与 Debian 包一致的安装布局（/usr/lib 在 Arch 上即 64 位库目录）。
+    # 源仓库许可证文件若存在则一并安装。
+    if [ -f LICENSE ]; then
+        install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+    fi
+}

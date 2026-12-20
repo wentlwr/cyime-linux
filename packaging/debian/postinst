@@ -1,0 +1,24 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = "configure" ]; then
+    if command -v deb-systemd-helper >/dev/null 2>&1; then
+        deb-systemd-helper daemon-reload >/dev/null || true
+    fi
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database -q /usr/share/applications || true
+    fi
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+        gtk-update-icon-cache -q -t /usr/share/icons/hicolor || true
+    fi
+    cat <<'EOF'
+CyIME 已安装。
+  - Fcitx5 输入法已注册（UniqueName=cyime）。
+  - 用户级后台服务：systemctl --user enable --now cyime-daemon.service
+  - 或由 Fcitx5 拉起守护进程：cyime daemon
+  - 重新加载 Fcitx5：fcitx5-remote -r
+  - 控制中心：cyime control-center
+EOF
+fi
+
+exit 0

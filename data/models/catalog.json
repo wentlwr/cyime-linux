@@ -1,0 +1,236 @@
+{
+  "schema": 1,
+  "updated_at": "2026-12-18T00:00:00Z",
+  "notes": "桌面端口径（方案 v3.2）：仅收录语音识别、联想/标点（随语音模型或内建资源提供，无独立下载条目）、26 键全拼/双拼整句重排（仅 t9_rerank.onnx + t9_rerank.vocab + t9_ngram.lm）、候选释义与可选离线翻译。Qwen3-ASR 0.6B 上游仅提供 tar.bz2 归档，当前解包器只支持 zip/单文件，暂不收录，待加入 tar.bz2 支持后补充。T9 专用 ONNX、OCR、手写、滑行、发言者/字幕、软键盘及手机端模型一律被目录校验拒绝。",
+  "models": [
+    {
+      "id": "speech-vinput-xasr",
+      "name": "Vinput X-ASR 中英语音识别（int8，内置）",
+      "version": "v1",
+      "size_bytes": 175138247,
+      "category": "speech",
+      "runtime": "sherpa-onnx",
+      "description": "随 CyIME 安装包内置的 Vinput X-ASR 中英语音听写模型，含标点、热词支持与中英混说。",
+      "files": [
+        "bpe.model",
+        "bpe.vocab",
+        "decoder-epoch-99-avg-1.onnx",
+        "encoder-epoch-99-avg-1.int8.onnx",
+        "joiner-epoch-99-avg-1.int8.onnx",
+        "tokens.txt",
+        "vinput-model.json"
+      ],
+      "file_hashes": {
+        "bpe.model": "f87a38025a5fdd1e4e9591f6a44bb81295097ce0b80df6f4ab9f44e52c64ca5f",
+        "bpe.vocab": "8c7973623416f3975aa018947392647ca73b205d985187ed3e86ed0d20e5c357",
+        "decoder-epoch-99-avg-1.onnx": "72f47405d3c1033bebccbef82f90071e7b4ba3e71b9c986f2b74244b25723aed",
+        "encoder-epoch-99-avg-1.int8.onnx": "7f6aa62056efd8af9da13e0faa81cd3f284d2fb2e3b63de56fd2dfd3450910dc",
+        "joiner-epoch-99-avg-1.int8.onnx": "aedb7fa697b2ab43f20499826fff7c997eea7d67db77be97769aeeeb726e63b3",
+        "tokens.txt": "b818a60878b9aae978cbb8ad594acbd403d76d1af2e31ef4197c84e2dbdba27c",
+        "vinput-model.json": "1f72be76f670ae29c2c0547be367027e278faf61429e1b7a1276582142ee6243"
+      },
+      "bundled": true
+    },
+    {
+      "id": "speech-sensevoice",
+      "name": "SenseVoice 多语种语音识别（int8）",
+      "version": "2365baeacb50",
+      "category": "speech",
+      "runtime": "sherpa-onnx",
+      "description": "中英日韩粤多语种离线语音听写，含标点与逆文本正则。",
+      "files": ["model.int8.onnx", "tokens.txt"],
+      "downloads": [
+        {
+          "file": "model.int8.onnx",
+          "urls": [
+            "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07/model.int8.onnx"
+          ],
+          "mirrors": [
+            "https://github.com/Cyletix/CyIME/releases/download/models/sensevoice-multilingual-int8-2365baeacb50-model.int8.onnx",
+            "https://www.modelscope.cn/models/Cyletix/cyime-model/resolve/master/sensevoice-multilingual-int8-2365baeacb50-model.int8.onnx"
+          ],
+          "sha256": "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51",
+          "size_bytes": 239233841
+        },
+        {
+          "file": "tokens.txt",
+          "urls": [
+            "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07/tokens.txt"
+          ],
+          "mirrors": [
+            "https://github.com/Cyletix/CyIME/releases/download/models/sensevoice-multilingual-int8-2365baeacb50-tokens.txt",
+            "https://www.modelscope.cn/models/Cyletix/cyime-model/resolve/master/sensevoice-multilingual-int8-2365baeacb50-tokens.txt"
+          ],
+          "sha256": "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc",
+          "size_bytes": 315894
+        }
+      ]
+    },
+    {
+      "id": "speech-paraformer-zh-en",
+      "name": "Paraformer 流式中英语音识别（int8）",
+      "version": "8e40c43232a1",
+      "category": "speech",
+      "runtime": "sherpa-onnx",
+      "description": "流式中英双语语音听写，边说边出字。",
+      "files": ["encoder.int8.onnx", "decoder.int8.onnx", "tokens.txt"],
+      "downloads": [
+        {
+          "file": "encoder.int8.onnx",
+          "urls": [
+            "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-bilingual-zh-en/resolve/8e40c43232a1c5c66c82111efc5820d3accca11b/encoder.int8.onnx"
+          ],
+          "mirrors": [
+            "https://github.com/Cyletix/CyIME/releases/download/models/paraformer-zh-en-int8-8e40c43232a1-encoder.int8.onnx",
+            "https://www.modelscope.cn/models/Cyletix/cyime-model/resolve/master/paraformer-zh-en-int8-8e40c43232a1-encoder.int8.onnx"
+          ],
+          "sha256": "81a70226a8934e6ed92aa1d4fc486b428b5398e2f2619ed4897b7294cab90e9a",
+          "size_bytes": 165462184
+        },
+        {
+          "file": "decoder.int8.onnx",
+          "urls": [
+            "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-bilingual-zh-en/resolve/8e40c43232a1c5c66c82111efc5820d3accca11b/decoder.int8.onnx"
+          ],
+          "mirrors": [
+            "https://github.com/Cyletix/CyIME/releases/download/models/paraformer-zh-en-int8-8e40c43232a1-decoder.int8.onnx",
+            "https://www.modelscope.cn/models/Cyletix/cyime-model/resolve/master/paraformer-zh-en-int8-8e40c43232a1-decoder.int8.onnx"
+          ],
+          "sha256": "f3cca9f77bb9d93c8fcbfb63ae617b6b1ee96818df3aa3b151c40658fe38594f",
+          "size_bytes": 71664561
+        },
+        {
+          "file": "tokens.txt",
+          "urls": [
+            "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-bilingual-zh-en/resolve/8e40c43232a1c5c66c82111efc5820d3accca11b/tokens.txt"
+          ],
+          "mirrors": [
+            "https://github.com/Cyletix/CyIME/releases/download/models/paraformer-zh-en-int8-8e40c43232a1-tokens.txt",
+            "https://www.modelscope.cn/models/Cyletix/cyime-model/resolve/master/paraformer-zh-en-int8-8e40c43232a1-tokens.txt"
+          ],
+          "sha256": "59aba8873a2ed1e122c25fee421e25f283b63290efbde85c1f01a853d83cb6e6",
+          "size_bytes": 75756
+        }
+      ]
+    },
+    {
+      "id": "sentence-rescore-26key",
+      "name": "整句重排模型（26 键全拼/双拼）",
+      "version": "v10d-dr5pro",
+      "category": "sentence_rescore",
+      "runtime": "librime+cyime-t9ngram",
+      "description": "仅对 26 键全拼与双拼生效的整句重排三元组；含词组 N-gram 与 6 层树注意力神经重排。",
+      "files": ["t9_rerank.onnx", "t9_rerank.vocab", "t9_ngram.lm"],
+      "downloads": [
+        {
+          "file": "t9_rerank.onnx",
+          "urls": ["https://github.com/Cyletix/CyIME/releases/download/models/t9_rerank-dr5-pro.onnx"],
+          "mirrors": ["https://www.modelscope.cn/models/Cyletix/cyime-model/resolve/master/t9_rerank-dr5-pro.onnx"],
+          "sha256": "2755e269e578482e6c826a7d9e2316e50782d966ed150d234e69df1418110a06",
+          "size_bytes": 17021836
+        },
+        {
+          "file": "t9_rerank.vocab",
+          "urls": ["https://github.com/Cyletix/CyIME/releases/download/models/t9_rerank-v1.vocab"],
+          "mirrors": ["https://www.modelscope.cn/models/Cyletix/cyime-model/resolve/master/t9_rerank-v1.vocab"],
+          "sha256": "19dcc77a208c458ef8a17593e642fb2ab560e6f2bbbef6f3190acbcb7826da43",
+          "size_bytes": 32005
+        },
+        {
+          "file": "t9_ngram.lm",
+          "urls": ["https://github.com/Cyletix/CyIME/releases/download/models/t9_ngram-model-v10d-p1e-08.c3.lm"],
+          "mirrors": ["https://www.modelscope.cn/models/Cyletix/cyime-model/resolve/master/t9_ngram-model-v10d-p1e-08.c3.lm"],
+          "sha256": "1e213c5513247a14eac69d4c18e1d14838caba7700840ffbf8ada6635e8ce751",
+          "size_bytes": 190158296
+        }
+      ]
+    },
+    {
+      "id": "candidate-gloss",
+      "name": "候选释义",
+      "version": "v12",
+      "category": "candidate_gloss",
+      "runtime": "cyime-gloss",
+      "description": "候选词释义词表，离线查释义。",
+      "size_bytes": 2747059,
+      "sha256": "46ad175c5ea63cf1d9de5999aa615dbaf09a5689e71dc7d20c17e177fd22e761",
+      "urls": ["https://github.com/Cyletix/CyIME/releases/download/models/cyime_gloss-v12.tsv"],
+      "mirrors": ["https://www.modelscope.cn/models/Cyletix/cyime-model/resolve/master/cyime_gloss-v12.tsv"],
+      "files": ["cyime_gloss-v12.tsv"],
+      "file_hashes": {
+        "cyime_gloss-v12.tsv": "46ad175c5ea63cf1d9de5999aa615dbaf09a5689e71dc7d20c17e177fd22e761"
+      }
+    },
+    {
+      "id": "translate-zh-en",
+      "name": "离线翻译 · 中译英",
+      "version": "v1",
+      "category": "translation",
+      "runtime": "bergamot",
+      "description": "可选离线翻译模型：中译英。",
+      "files": ["model.zhen.intgemm.alphas.bin", "vocab.zhen.spm", "lex.50.50.zhen.s2t.bin"],
+      "downloads": [
+        {
+          "file": "model.zhen.intgemm.alphas.bin",
+          "urls": ["https://github.com/Cyletix/CyIME/releases/download/models/translate-zh-en-v1-model.zhen.intgemm.alphas.bin"],
+          "mirrors": ["https://www.modelscope.cn/models/Cyletix/cyime-model/resolve/master/translate-zh-en-v1-model.zhen.intgemm.alphas.bin"],
+          "sha256": "5cd149601802fc8a18124a1c1306144dbbedc058630c4ddb2d53aa76fa9c7c06",
+          "size_bytes": 43977787
+        },
+        {
+          "file": "vocab.zhen.spm",
+          "urls": ["https://github.com/Cyletix/CyIME/releases/download/models/translate-zh-en-v1-vocab.zhen.spm"],
+          "mirrors": ["https://www.modelscope.cn/models/Cyletix/cyime-model/resolve/master/translate-zh-en-v1-vocab.zhen.spm"],
+          "sha256": "dff594318ab7d8b7b60b844ab98ebe6b932ae8045fab15235404c787715965b3",
+          "size_bytes": 1359697
+        },
+        {
+          "file": "lex.50.50.zhen.s2t.bin",
+          "urls": ["https://github.com/Cyletix/CyIME/releases/download/models/translate-zh-en-v1-lex.50.50.zhen.s2t.bin"],
+          "mirrors": ["https://www.modelscope.cn/models/Cyletix/cyime-model/resolve/master/translate-zh-en-v1-lex.50.50.zhen.s2t.bin"],
+          "sha256": "8524dd4c93ffd7f0ae7be32f77a7c14fea7cdbbebe34ea6ad0ec368d5ddd8b13",
+          "size_bytes": 9219192
+        }
+      ]
+    },
+    {
+      "id": "translate-en-zh",
+      "name": "离线翻译 · 英译中",
+      "version": "v1",
+      "category": "translation",
+      "runtime": "bergamot",
+      "description": "可选离线翻译模型：英译中。",
+      "files": ["model.enzh.intgemm.alphas.bin", "srcvocab.enzh.spm", "trgvocab.enzh.spm", "lex.50.50.enzh.s2t.bin"],
+      "downloads": [
+        {
+          "file": "model.enzh.intgemm.alphas.bin",
+          "urls": ["https://github.com/Cyletix/CyIME/releases/download/models/translate-en-zh-v1-model.enzh.intgemm.alphas.bin"],
+          "mirrors": ["https://www.modelscope.cn/models/Cyletix/cyime-model/resolve/master/translate-en-zh-v1-model.enzh.intgemm.alphas.bin"],
+          "sha256": "ce4486f728641a36269a245248dcb53405e76d96d9eba68dcb4172f29521e092",
+          "size_bytes": 42992955
+        },
+        {
+          "file": "srcvocab.enzh.spm",
+          "urls": ["https://github.com/Cyletix/CyIME/releases/download/models/translate-en-zh-v1-srcvocab.enzh.spm"],
+          "mirrors": ["https://www.modelscope.cn/models/Cyletix/cyime-model/resolve/master/translate-en-zh-v1-srcvocab.enzh.spm"],
+          "sha256": "bd9b65504acc6d9726dd281f7defc2adb7c2c22d0688fe2f84697de25197c8c5",
+          "size_bytes": 806952
+        },
+        {
+          "file": "trgvocab.enzh.spm",
+          "urls": ["https://github.com/Cyletix/CyIME/releases/download/models/translate-en-zh-v1-trgvocab.enzh.spm"],
+          "mirrors": ["https://www.modelscope.cn/models/Cyletix/cyime-model/resolve/master/translate-en-zh-v1-trgvocab.enzh.spm"],
+          "sha256": "aded6993c36e440284d11cec3f6b8aef9c0e43188a772d80be342a713adf223d",
+          "size_bytes": 772004
+        },
+        {
+          "file": "lex.50.50.enzh.s2t.bin",
+          "urls": ["https://github.com/Cyletix/CyIME/releases/download/models/translate-en-zh-v1-lex.50.50.enzh.s2t.bin"],
+          "mirrors": ["https://www.modelscope.cn/models/Cyletix/cyime-model/resolve/master/translate-en-zh-v1-lex.50.50.enzh.s2t.bin"],
+          "sha256": "4a5e5827788060f1d718a8132b69440929387514a045796e9b77f935db68c055",
+          "size_bytes": 6506248
+        }
+      ]
+    }
+  ]
+}

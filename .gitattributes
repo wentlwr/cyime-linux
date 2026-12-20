@@ -1,0 +1,4 @@
+# Large binary assets are stored with Git LFS (run `git lfs install` first).
+*.onnx filter=lfs diff=lfs merge=lfs -text
+third_party/sherpa-onnx/lib/*.so filter=lfs diff=lfs merge=lfs -text
+crates/cyime-core/resources/pinyin_dict.tsv filter=lfs diff=lfs merge=lfs -text

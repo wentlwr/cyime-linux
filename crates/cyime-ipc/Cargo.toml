@@ -1,0 +1,10 @@
+[package]
+name = "cyime-ipc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cyime-protocol = { workspace = true }
+thiserror = { workspace = true }
+libc = { workspace = true }

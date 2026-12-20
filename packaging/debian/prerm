@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = "remove" ] || [ "$1" = "upgrade" ]; then
+    # 停止并清理用户级服务单元的启用链接（仅限当前用户可能存在的 autostart）。
+    rm -f /etc/xdg/autostart/cyime-daemon.desktop
+    if command -v deb-systemd-helper >/dev/null 2>&1; then
+        deb-systemd-helper disable cyime-daemon.service >/dev/null || true
+    fi
+fi
+
+exit 0

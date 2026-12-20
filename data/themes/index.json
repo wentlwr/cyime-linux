@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "default": "aurora",
+  "themes": [
+    {
+      "id": "aurora",
+      "name": "Aurora",
+      "dark": true,
+      "file": "aurora.json"
+    },
+    {
+      "id": "paper",
+      "name": "Paper",
+      "dark": false,
+      "file": "paper.json"
+    },
+    {
+      "id": "midnight",
+      "name": "Midnight",
+      "dark": true,
+      "file": "midnight.json"
+    }
+  ]
+}

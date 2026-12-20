@@ -1,0 +1,24 @@
+[package]
+name = "cyime-media-speech"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cyime-protocol = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+base64 = { workspace = true }
+hound = { workspace = true }
+
+[dev-dependencies]
+libc = { workspace = true }
+
+[features]
+default = []
+sherpa = []
+
+[[bin]]
+name = "cyime-speech-worker"
+path = "src/bin/cyime-speech-worker.rs"

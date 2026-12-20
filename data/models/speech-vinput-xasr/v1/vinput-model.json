@@ -1,0 +1,45 @@
+{
+  "backend": "sherpa-offline",
+  "family": "transducer",
+  "language": "zh_en",
+  "model": {
+    "bpe_model": "bpe.model",
+    "bpe_vocab": "bpe.vocab",
+    "debug": 0,
+    "model_type": "",
+    "modeling_unit": "bpe",
+    "num_threads": 1,
+    "provider": "cpu",
+    "telespeech_ctc": "",
+    "tokens": "tokens.txt",
+    "transducer": {
+      "decoder": "decoder-epoch-99-avg-1.onnx",
+      "encoder": "encoder-epoch-99-avg-1.int8.onnx",
+      "joiner": "joiner-epoch-99-avg-1.int8.onnx"
+    }
+  },
+  "recognizer": {
+    "blank_penalty": 0,
+    "decoding_method": "modified_beam_search",
+    "feat_config": {
+      "feature_dim": 80,
+      "sample_rate": 16000
+    },
+    "hotwords_file": "",
+    "hotwords_score": 1.5,
+    "hr": {
+      "lexicon": "",
+      "rule_fsts": ""
+    },
+    "lm_config": {
+      "model": "",
+      "scale": 0
+    },
+    "max_active_paths": 4,
+    "rule_fars": "",
+    "rule_fsts": ""
+  },
+  "runtime": "offline",
+  "size_bytes": 136396739,
+  "supports_hotwords": true
+}

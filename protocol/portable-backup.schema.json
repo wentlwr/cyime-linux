@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cyime.dev/schemas/portable-backup.schema.json",
+  "title": "CyIME 便携备份（cyime-portable）",
+  "description": "cyime-backup 的 PortableBackup / PortableData JSON 格式（schema 版本 1）。顶层与已知对象内的未知字段必须原样保留（Rust 侧用 #[serde(flatten)] BTreeMap<String, Value> 承载），以便读取更新版本或 Android 导出的备份。插件与剪贴板功能已移除：旧备份中的 clipboard、plugins、plugins_config 区段按未知字段保留，导入时跳过并记入 skipped_files。旧的 .cyime-keys.json 只读兼容：导入后记录到 legacy 区与 ignored 列表，桌面端从不导出为新文件。",
+  "type": "object",
+  "required": ["kind"],
+  "additionalProperties": true,
+  "properties": {
+    "kind": {
+      "const": "cyime-portable",
+      "description": "格式标识；缺省或为其他值时拒绝为 portable 备份。"
+    },
+    "schema": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 1,
+      "description": "portable 格式版本，当前为 1。缺省 0 时按 1 处理。Android 导出中的 schemaVersion 作为别名接受。"
+    },
+    "source": {
+      "type": "string",
+      "description": "导出方，如 cyime-linux、legacy-keys。"
+    },
+    "cyime_version": {
+      "type": "string",
+      "description": "导出时的 CyIME 版本；兼容读取 cyimeVersion。"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "导出时间（RFC 3339）；兼容读取 Android 的 createdAt（camelCase）。"
+    },
+    "settings": {
+      "$ref": "#/$defs/settingsSection",
+      "description": "桌面设置。推荐包装为 {format:'cyime-linux-settings-v1', toml:'...'}；也接受普通 JSON 对象（转成 TOML 后按 ConflictMode 应用/合并）。"
+    },
+    "speech_tuning": {
+      "type": "object",
+      "description": "语音听写个性化配置（热词等，不含声纹/音频）。导入写入 data/cyime/speech_tuning/speech_tuning.json；Merge 时已存在则跳过并记 conflict，Replace 时覆盖。"
+    },
+    "user_dict": {
+      "type": "object",
+      "description": "用户词库快照，导入写入 data/cyime/user_dict.json；Merge 时已存在则跳过并记 conflict，Replace 时覆盖。"
+    },
+    "legacy": {
+      "$ref": "#/$defs/legacySection",
+      "description": "旧 .cyime-keys.json 的只读记录（手机键盘布局、按键几何、手势/滑行等），仅保存与列出 ignored，不在桌面应用。"
+    }
+  },
+  "$defs": {
+    "settingsSection": {
+      "type": "object",
+      "description": "取代 TOML 文本的包装，或任意可转为 TOML 表的设置对象。"
+    },
+    "tomlWrapper": {
+      "type": "object",
+      "required": ["format", "toml"],
+      "properties": {
+        "format": { "enum": ["cyime-linux-settings-v1"] },
+        "toml": { "type": "string" }
+      }
+    },
+    "legacySection": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "cyime_keys": {
+          "type": "object",
+          "description": "原始 .cyime-keys.json 内容，原样保留供用户查阅或未来迁移。"
+        },
+        "ignored": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "被忽略的字段。固定包含键盘/手机专属项：keyboard_layout、key_geometry、key_sizes、gesture_typing、glide_typing、letter_swipe、long_press_hints、vibrate_on_key、key_sound、t9_layout；另含来源文件中的每个顶层键 field:<name>。"
+        }
+      }
+    }
+  }
+}
