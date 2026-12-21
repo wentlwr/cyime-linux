@@ -21,6 +21,74 @@ struct LastCommit {
     candidates: Vec<Candidate>,
 }
 
+fn is_url_symbol(ch: char) -> bool {
+    matches!(
+        ch,
+        '-' | '_'
+            | '.'
+            | '~'
+            | ':'
+            | '/'
+            | '?'
+            | '#'
+            | '['
+            | ']'
+            | '@'
+            | '!'
+            | '$'
+            | '&'
+            | '\''
+            | '('
+            | ')'
+            | '*'
+            | '+'
+            | ','
+            | ';'
+            | '='
+            | '%'
+            | '\\'
+    )
+}
+
+fn is_url_connector(ch: char) -> bool {
+    matches!(
+        ch,
+        '-' | '_' | '~' | '/' | '#' | '@' | '$' | '&' | '*' | '+' | '=' | '%'
+    )
+}
+
+fn is_url_literal_trigger(raw: &str, ch: char) -> bool {
+    if raw.is_empty() {
+        return false;
+    }
+    (is_url_prefix(raw) && is_url_symbol(ch))
+        || (is_url_connector(ch) && raw.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+fn is_url_prefix(raw: &str) -> bool {
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return false;
+    }
+    matches!(
+        raw.to_ascii_lowercase().as_str(),
+        "www"
+            | "http"
+            | "https"
+            | "ftp"
+            | "ftps"
+            | "file"
+            | "mailto"
+            | "ssh"
+            | "git"
+            | "ws"
+            | "wss"
+            | "localhost"
+            | "magnet"
+            | "data"
+            | "tel"
+    )
+}
+
 pub struct Engine {
     config: Config,
     keymap: CompiledKeymap,
@@ -37,6 +105,7 @@ pub struct Engine {
     client_supports_inline_preedit: bool,
     rime_ready: bool,
     candidates: Vec<Candidate>,
+    literal_input: Option<String>,
     page: usize,
     page_size: usize,
     highlight: usize,
@@ -91,6 +160,7 @@ impl Engine {
             client_supports_inline_preedit: false,
             rime_ready,
             candidates: Vec::new(),
+            literal_input: None,
             page: 0,
             page_size,
             highlight: 0,
@@ -209,10 +279,16 @@ impl Engine {
         if let Some(sym) = &self.symbol {
             return self.symbol_snapshot(sym);
         }
-        let composing = self.backend.is_composing();
-        let input_code = self.backend.input();
+        let composing = self.is_composing();
+        let input_code = self
+            .literal_input
+            .clone()
+            .unwrap_or_else(|| self.backend.input());
         let preedit = if composing {
-            let text = self.backend.preedit();
+            let text = self
+                .literal_input
+                .clone()
+                .unwrap_or_else(|| self.backend.preedit());
             let style = if text.is_empty() {
                 PreeditStyle::Hidden
             } else if self.config.inline_preedit || self.client_supports_inline_preedit {
@@ -349,7 +425,7 @@ impl Engine {
     }
 
     pub fn is_composing(&self) -> bool {
-        self.symbol.is_some() || self.backend.is_composing()
+        self.symbol.is_some() || self.literal_input.is_some() || self.backend.is_composing()
     }
 
     pub fn revision(&self) -> u64 {
@@ -392,6 +468,7 @@ impl Engine {
     fn clear_composition_state(&mut self) {
         self.backend.clear();
         self.candidates.clear();
+        self.literal_input = None;
         self.symbol = None;
         self.page = 0;
         self.highlight = 0;
@@ -419,6 +496,12 @@ impl Engine {
     fn refresh_candidates(&mut self, reset_view: bool) {
         if self.symbol.is_some() {
             self.refresh_symbol();
+            return;
+        }
+        if self.literal_input.is_some() {
+            self.candidates.clear();
+            self.page = 0;
+            self.highlight = 0;
             return;
         }
         if !self.backend.is_composing() {
@@ -558,10 +641,33 @@ impl Engine {
         self.commit_raw_with_suffix("", effects)
     }
 
+    fn should_start_literal_input(&self, ch: char) -> bool {
+        self.candidates.is_empty() || is_url_literal_trigger(&self.backend.input(), ch)
+    }
+
+    fn start_literal_input(&mut self, ch: char) {
+        let mut raw = self.backend.input();
+        raw.push(ch);
+        self.literal_input = Some(raw);
+        self.candidates.clear();
+        self.page = 0;
+        self.highlight = 0;
+        self.aux.close();
+    }
+
     fn commit_raw_with_suffix(&mut self, suffix: &str, effects: &mut Vec<EngineEffect>) -> bool {
-        let input_before = self.backend.input();
+        let input_before = self
+            .literal_input
+            .clone()
+            .unwrap_or_else(|| self.backend.input());
         let pre_candidates = self.candidates.clone();
-        let Some(raw) = self.backend.commit_raw() else {
+        let raw = if let Some(literal) = self.literal_input.take() {
+            self.backend.clear();
+            Some(literal)
+        } else {
+            self.backend.commit_raw()
+        };
+        let Some(raw) = raw else {
             return false;
         };
         self.clear_composition_state();
@@ -1112,7 +1218,10 @@ impl Engine {
         if ev.repeat {
             let repeat_backspace = ev.code == KeyCode::Named(NamedKey::BackSpace)
                 && !has_command_modifier(ev.mods)
-                && (self.symbol.is_some() || self.editor.is_some() || self.backend.is_composing());
+                && (self.symbol.is_some()
+                    || self.editor.is_some()
+                    || self.literal_input.is_some()
+                    || self.backend.is_composing());
             if !repeat_backspace {
                 return Vec::new();
             }
@@ -1165,7 +1274,9 @@ impl Engine {
         }
 
         if let Some(ch) = caps_lock_letter(&ev) {
-            if self.backend.is_composing() {
+            if self.literal_input.is_some() {
+                let _ = self.commit_raw(&mut effects);
+            } else if self.backend.is_composing() {
                 if !self.candidates.is_empty() {
                     let idx = self.highlight.min(self.candidates.len() - 1);
                     self.select_candidate_at(idx, &mut effects);
@@ -1192,6 +1303,7 @@ impl Engine {
 
         let is_backtick = char_opt == Some('`');
         if self.backend.is_composing()
+            && self.literal_input.is_none()
             && self.schema_kind == SchemaKind::DoublePinyin
             && is_backtick
         {
@@ -1209,6 +1321,13 @@ impl Engine {
         }
 
         let cmd_mod = has_command_modifier(ev.mods);
+
+        if self.literal_input.is_some() {
+            if cmd_mod {
+                return vec![EngineEffect::ForwardKey(ev)];
+            }
+            return self.handle_literal_key(ev);
+        }
 
         if self.backend.is_composing() {
             if self.aux.open {
@@ -1236,6 +1355,26 @@ impl Engine {
             if !cmd_mod {
                 if let Some(digit) = crate::keymap::keypad_digit_char(&ev) {
                     if self.commit_raw_with_suffix(&digit.to_string(), &mut effects) {
+                        return effects;
+                    }
+                }
+                if ev.code == KeyCode::Named(NamedKey::KPPeriod)
+                    && self.commit_raw_with_suffix(".", &mut effects)
+                {
+                    return effects;
+                }
+            }
+
+            if !cmd_mod {
+                if let Some(ch) = char_opt {
+                    let url_prefix_trigger =
+                        is_url_symbol(ch) && is_url_prefix(&self.backend.input());
+                    let empty_candidates_trigger = self.candidates.is_empty()
+                        && is_punct_char(ch)
+                        && ch != '`'
+                        && !(ch == ';' && self.schema_kind == SchemaKind::DoublePinyin);
+                    if url_prefix_trigger || empty_candidates_trigger {
+                        self.commit_candidate_then_punct(ch, &mut effects);
                         return effects;
                     }
                 }
@@ -1330,7 +1469,7 @@ impl Engine {
                 KeyCode::Named(NamedKey::Up) | KeyCode::Named(NamedKey::Down) => {
                     return vec![EngineEffect::ForwardKey(ev)];
                 }
-                KeyCode::Char(_) => {
+                _ => {
                     let Some(ch) = char_opt else {
                         return vec![EngineEffect::ForwardKey(ev)];
                     };
@@ -1338,12 +1477,29 @@ impl Engine {
                         return self.handle_space_key(ev);
                     }
                     let semicolon_for_double = ch == ';' && self.schema_kind == SchemaKind::DoublePinyin;
-                    if is_punct_char(ch) && ch != '`' && !semicolon_for_double {
+                    if is_punct_char(ch)
+                        && ch != '`'
+                        && (!semicolon_for_double
+                            || is_url_literal_trigger(&self.backend.input(), ch))
+                    {
                         self.commit_candidate_then_punct(ch, &mut effects);
                         return effects;
                     }
                     let input_before = self.backend.input();
-                    let reply = self.backend.process_key(&ev);
+                    // Frontends (e.g. fcitx5) deliver unshifted punctuation as named keys;
+                    // the backend key handler only understands Char codes.
+                    let char_event;
+                    let reply = if matches!(ev.code, KeyCode::Char(_)) {
+                        self.backend.process_key(&ev)
+                    } else {
+                        char_event = KeyEvent {
+                            code: KeyCode::Char(ch),
+                            mods: ev.mods,
+                            release: ev.release,
+                            repeat: ev.repeat,
+                        };
+                        self.backend.process_key(&char_event)
+                    };
                     if reply.consumed {
                         self.handle_backend_reply(reply, input_before, &mut effects);
                     } else {
@@ -1351,7 +1507,6 @@ impl Engine {
                     }
                     return effects;
                 }
-                _ => return vec![EngineEffect::ForwardKey(ev)],
             }
         }
 
@@ -1383,31 +1538,75 @@ impl Engine {
         vec![EngineEffect::ForwardKey(ev)]
     }
 
-    fn handle_space_key(&mut self, ev: KeyEvent) -> Vec<EngineEffect> {
+    fn handle_literal_key(&mut self, ev: KeyEvent) -> Vec<EngineEffect> {
         let mut effects = Vec::new();
-        if !self.candidates.is_empty() {
-            let idx = self.highlight.min(self.candidates.len() - 1);
-            self.select_candidate_at(idx, &mut effects);
-        } else {
-            let input_before = self.backend.input();
-            let reply = self.backend.process_key(&ev);
-            if reply.consumed {
-                self.handle_backend_reply(reply, input_before, &mut effects);
-            } else {
-                effects.push(EngineEffect::ForwardKey(ev));
+        match ev.code {
+            KeyCode::Named(NamedKey::Escape) => {
+                self.clear_composition_state();
+            }
+            KeyCode::Named(NamedKey::BackSpace) => {
+                let empty = if let Some(literal) = self.literal_input.as_mut() {
+                    literal.pop();
+                    literal.is_empty()
+                } else {
+                    true
+                };
+                if empty {
+                    self.clear_composition_state();
+                }
+            }
+            KeyCode::Named(NamedKey::Return)
+            | KeyCode::Named(NamedKey::KPEnter)
+            | KeyCode::Named(NamedKey::Space) => {
+                if !self.commit_raw(&mut effects) {
+                    effects.push(EngineEffect::ForwardKey(ev));
+                }
+            }
+            _ => {
+                if ev.code == KeyCode::Named(NamedKey::KPPeriod) {
+                    if let Some(literal) = self.literal_input.as_mut() {
+                        literal.push('.');
+                    }
+                    return effects;
+                }
+                let ch = event_char(&ev).or_else(|| crate::keymap::keypad_digit_char(&ev));
+                match ch {
+                    Some(' ') => {
+                        if !self.commit_raw(&mut effects) {
+                            effects.push(EngineEffect::ForwardKey(ev));
+                        }
+                    }
+                    Some(c) if !c.is_control() => {
+                        if let Some(literal) = self.literal_input.as_mut() {
+                            literal.push(c);
+                        }
+                    }
+                    _ => effects.push(EngineEffect::ForwardKey(ev)),
+                }
             }
         }
         effects
     }
 
-    fn commit_candidate_then_punct(&mut self, ch: char, effects: &mut Vec<EngineEffect>) {
-        let mapped = self.punctuation_for(ch);
+    fn handle_space_key(&mut self, ev: KeyEvent) -> Vec<EngineEffect> {
+        let mut effects = Vec::new();
         if !self.candidates.is_empty() {
             let idx = self.highlight.min(self.candidates.len() - 1);
-            self.select_candidate_at(idx, effects);
-        } else if !self.commit_raw(effects) {
-            self.clear_composition_state();
+            self.select_candidate_at(idx, &mut effects);
+        } else if !self.commit_raw(&mut effects) {
+            effects.push(EngineEffect::ForwardKey(ev));
         }
+        effects
+    }
+
+    fn commit_candidate_then_punct(&mut self, ch: char, effects: &mut Vec<EngineEffect>) {
+        if self.should_start_literal_input(ch) {
+            self.start_literal_input(ch);
+            return;
+        }
+        let mapped = self.punctuation_for(ch);
+        let idx = self.highlight.min(self.candidates.len() - 1);
+        self.select_candidate_at(idx, effects);
         self.emit_commit(mapped.to_string(), CommitSource::Engine, effects);
     }
 }
@@ -1563,5 +1762,394 @@ mod tests {
         let reply = engine.command(UiCommand::Key(repeat(KeyCode::Char('h'))));
         assert_eq!(reply.snapshot.input_code, "ni");
         assert!(reply.effects.is_empty());
+    }
+
+    fn flypy_config() -> Config {
+        let mut config = Config::default();
+        config.schema = "double_pinyin_flypy".into();
+        config
+    }
+
+    fn type_chars(engine: &mut Engine, text: &str) -> Vec<EngineEffect> {
+        let mut effects = Vec::new();
+        for c in text.chars() {
+            let reply = engine.command(UiCommand::Key(KeyEvent::press(KeyCode::Char(c))));
+            effects.extend(reply.effects);
+        }
+        effects
+    }
+
+    fn frontend_symbol_key(ch: char) -> KeyCode {
+        match ch {
+            '-' => KeyCode::Named(NamedKey::Minus),
+            '+' => KeyCode::Named(NamedKey::Plus),
+            '=' => KeyCode::Named(NamedKey::Equal),
+            '.' => KeyCode::Named(NamedKey::Period),
+            '/' => KeyCode::Named(NamedKey::Slash),
+            ';' => KeyCode::Named(NamedKey::Semicolon),
+            ',' => KeyCode::Named(NamedKey::Comma),
+            '\\' => KeyCode::Named(NamedKey::Backslash),
+            '[' => KeyCode::Named(NamedKey::BracketLeft),
+            ']' => KeyCode::Named(NamedKey::BracketRight),
+            '\'' => KeyCode::Named(NamedKey::Apostrophe),
+            _ => KeyCode::Char(ch),
+        }
+    }
+
+    #[test]
+    fn url_stays_in_candidate_bar_until_space() {
+        let mut engine = Engine::with_builtin_dicts(flypy_config());
+        let effects = type_chars(&mut engine, "www.baidu.com");
+        assert!(effects.is_empty(), "url committed early: {effects:?}");
+        let snapshot = engine.snapshot();
+        assert!(snapshot.composing);
+        assert_eq!(snapshot.input_code, "www.baidu.com");
+        assert_eq!(snapshot.preedit.text, "www.baidu.com");
+        assert_eq!(snapshot.preedit.caret, "www.baidu.com".len());
+        assert!(snapshot.candidates.is_empty());
+
+        let reply = engine.command(UiCommand::Key(KeyEvent::press(KeyCode::Named(
+            NamedKey::Space,
+        ))));
+        assert_eq!(
+            reply.effects,
+            vec![EngineEffect::Commit {
+                text: "www.baidu.com".into(),
+                source: CommitSource::RawInput,
+            }]
+        );
+        assert!(!reply.snapshot.composing);
+        assert!(reply.snapshot.input_code.is_empty());
+    }
+
+    #[test]
+    fn literal_url_behavior_is_identical_across_builtin_schemas() {
+        for info in crate::builtin_schemas() {
+            let mut config = Config::default();
+            config.schema = info.id.clone();
+            let mut engine = Engine::with_builtin_dicts(config);
+
+            let effects = type_chars(&mut engine, "www.");
+            assert!(
+                effects.is_empty(),
+                "schema {} committed at first dot: {effects:?}",
+                info.id
+            );
+            assert_eq!(engine.snapshot().input_code, "www.", "schema {}", info.id);
+            assert!(engine.snapshot().candidates.is_empty(), "schema {}", info.id);
+
+            let effects = type_chars(&mut engine, "baidu.com");
+            assert!(
+                effects.is_empty(),
+                "schema {} committed before space: {effects:?}",
+                info.id
+            );
+            let snapshot = engine.snapshot();
+            assert_eq!(
+                snapshot.input_code, "www.baidu.com",
+                "schema {}",
+                info.id
+            );
+            assert_eq!(
+                snapshot.preedit.text, "www.baidu.com",
+                "schema {}",
+                info.id
+            );
+            assert!(snapshot.candidates.is_empty(), "schema {}", info.id);
+
+            let reply = engine.command(UiCommand::Key(KeyEvent::press(KeyCode::Named(
+                NamedKey::Space,
+            ))));
+            assert_eq!(
+                reply.effects,
+                vec![EngineEffect::Commit {
+                    text: "www.baidu.com".into(),
+                    source: CommitSource::RawInput,
+                }],
+                "schema {}",
+                info.id
+            );
+        }
+    }
+
+    fn assert_url_literal_until_space(engine: &mut Engine, schema: &str, url: &str) {
+        let effects = type_chars(engine, url);
+        assert!(
+            effects.is_empty(),
+            "schema {schema} url {url} committed early: {effects:?}"
+        );
+        let snapshot = engine.snapshot();
+        assert_eq!(snapshot.input_code, url, "schema {schema}");
+        assert_eq!(snapshot.preedit.text, url, "schema {schema}");
+        assert!(snapshot.candidates.is_empty(), "schema {schema}");
+        assert!(snapshot.composing, "schema {schema}");
+
+        let reply = engine.command(UiCommand::Key(KeyEvent::press(KeyCode::Named(
+            NamedKey::Space,
+        ))));
+        assert_eq!(
+            reply.effects,
+            vec![EngineEffect::Commit {
+                text: url.into(),
+                source: CommitSource::RawInput,
+            }],
+            "schema {schema}"
+        );
+        assert!(!reply.snapshot.composing, "schema {schema}");
+    }
+
+    #[test]
+    fn url_symbols_stay_in_literal_input_across_builtin_schemas() {
+        let symbols = [
+            '.', '-', '_', '~', ':', '/', '?', '#', '[', ']', '@', '!', '$', '&', '\'', '(', ')',
+            '*', '+', ',', ';', '=', '%', '\\',
+        ];
+        let full_urls = [
+            "http://example.com/a_b-c?x=1&y=2#top",
+            "https://example.com/~user/file_name.ext?x=1",
+            "mailto:user_name@example-site.com",
+            "ftp://host/path_file-name",
+            "localhost:8080/a_b-c",
+            "abc_def-ghi.example/a_b-c?x=1&y=2",
+        ];
+        for info in crate::builtin_schemas() {
+            let mut config = Config::default();
+            config.schema = info.id.clone();
+            let mut engine = Engine::with_builtin_dicts(config);
+
+            for symbol in symbols {
+                let url = format!("www{symbol}baidu{symbol}com");
+                assert_url_literal_until_space(&mut engine, &info.id, &url);
+            }
+            for url in full_urls {
+                assert_url_literal_until_space(&mut engine, &info.id, url);
+            }
+        }
+    }
+
+    #[test]
+    fn url_non_page_connectors_start_literal_even_when_candidates_exist() {
+        let connectors = ['_', '~', '/', '#', '@', '$', '&', '*', '%'];
+        for info in crate::builtin_schemas() {
+            let mut config = Config::default();
+            config.schema = info.id.clone();
+            let mut engine = Engine::with_builtin_dicts(config);
+            for connector in connectors {
+                type_chars(&mut engine, "nihao");
+                let reply = engine.command(UiCommand::Key(KeyEvent::press(
+                    frontend_symbol_key(connector),
+                )));
+                let url = format!("nihao{connector}");
+                assert!(
+                    reply.effects.is_empty(),
+                    "schema {} connector {connector} committed early: {reply:?}",
+                    info.id
+                );
+                assert_eq!(reply.snapshot.input_code, url, "schema {}", info.id);
+                assert!(reply.snapshot.candidates.is_empty(), "schema {}", info.id);
+                let reply = engine.command(UiCommand::Key(KeyEvent::press(KeyCode::Named(
+                    NamedKey::Space,
+                ))));
+                assert_eq!(
+                    reply.effects,
+                    vec![EngineEffect::Commit {
+                        text: url,
+                        source: CommitSource::RawInput,
+                    }],
+                    "schema {}",
+                    info.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn url_prefix_symbols_use_frontend_named_keys_without_paging_or_early_commit() {
+        let symbols = [
+            '.', '-', '_', '~', ':', '/', '?', '#', '[', ']', '@', '!', '$', '&', '\'', '(', ')',
+            '*', '+', ',', ';', '=', '%', '\\',
+        ];
+        for info in crate::builtin_schemas() {
+            let mut config = Config::default();
+            config.schema = info.id.clone();
+            let mut engine = Engine::with_builtin_dicts(config);
+            for symbol in symbols {
+                type_chars(&mut engine, "www");
+                let reply = engine.command(UiCommand::Key(KeyEvent::press(
+                    frontend_symbol_key(symbol),
+                )));
+                let url = format!("www{symbol}");
+                assert!(
+                    reply.effects.is_empty(),
+                    "schema {} symbol {symbol:?} committed early: {reply:?}",
+                    info.id
+                );
+                assert_eq!(reply.snapshot.input_code, url, "schema {}", info.id);
+                assert!(reply.snapshot.candidates.is_empty(), "schema {}", info.id);
+                let reply = engine.command(UiCommand::Key(KeyEvent::press(KeyCode::Named(
+                    NamedKey::Space,
+                ))));
+                assert_eq!(
+                    reply.effects,
+                    vec![EngineEffect::Commit {
+                        text: url,
+                        source: CommitSource::RawInput,
+                    }],
+                    "schema {} symbol {symbol:?}",
+                    info.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn page_keys_still_navigate_outside_url_prefixes() {
+        for info in crate::builtin_schemas() {
+            for key in [NamedKey::Minus, NamedKey::Equal, NamedKey::Plus] {
+                let mut config = Config::default();
+                config.schema = info.id.clone();
+                let mut engine = Engine::with_builtin_dicts(config);
+                type_chars(&mut engine, "nihao");
+                if engine.snapshot().candidates.is_empty() {
+                    continue;
+                }
+                let reply = engine.command(UiCommand::Key(KeyEvent::press(KeyCode::Named(key))));
+                assert!(
+                    reply.effects.is_empty(),
+                    "schema {} key {key:?} caused {reply:?}",
+                    info.id
+                );
+                assert_eq!(reply.snapshot.input_code, "nihao", "schema {}", info.id);
+            }
+        }
+    }
+
+    #[test]
+    fn page_keys_start_literal_before_candidate_list_when_none_exist() {
+        let mut engine = Engine::with_builtin_dicts(Config::default());
+        type_chars(&mut engine, "asdfghjkl");
+        assert!(engine.snapshot().candidates.is_empty());
+        let reply = engine.command(UiCommand::Key(KeyEvent::press(KeyCode::Named(
+            NamedKey::Minus,
+        ))));
+        assert!(reply.effects.is_empty(), "{reply:?}");
+        assert_eq!(reply.snapshot.input_code, "asdfghjkl-");
+        let reply = engine.command(UiCommand::Key(KeyEvent::press(KeyCode::Named(
+            NamedKey::Space,
+        ))));
+        assert_eq!(
+            reply.effects,
+            vec![EngineEffect::Commit {
+                text: "asdfghjkl-".into(),
+                source: CommitSource::RawInput,
+            }]
+        );
+    }
+
+    #[test]
+    fn sentence_punctuation_keeps_candidate_commit_behavior() {
+        for (punct, full) in [
+            ('.', '。'),
+            (',', '，'),
+            ('?', '？'),
+            ('!', '！'),
+            (':', '：'),
+            ('(', '（'),
+            (')', '）'),
+            ('\\', '、'),
+        ] {
+            let mut engine = Engine::with_builtin_dicts(flypy_config());
+            type_chars(&mut engine, "nihao");
+            assert!(!engine.snapshot().candidates.is_empty());
+            let reply = engine.command(UiCommand::Key(KeyEvent::press(KeyCode::Char(punct))));
+            let text: String = reply
+                .effects
+                .iter()
+                .filter_map(|effect| match effect {
+                    EngineEffect::Commit { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert!(!text.is_empty(), "{punct:?} did not commit a candidate");
+            assert!(text.ends_with(full), "{punct:?} committed {text:?}");
+        }
+    }
+
+    #[test]
+    fn named_punctuation_is_appended_to_literal_url() {
+        let mut engine = Engine::with_builtin_dicts(flypy_config());
+        type_chars(&mut engine, "www.baidu.com");
+        for key in [
+            NamedKey::Slash,
+            NamedKey::Minus,
+            NamedKey::Equal,
+            NamedKey::Slash,
+        ] {
+            let reply = engine.command(UiCommand::Key(KeyEvent::press(KeyCode::Named(key))));
+            assert!(reply.effects.is_empty(), "key {key:?} caused {reply:?}");
+        }
+        type_chars(&mut engine, "a=1");
+        assert_eq!(engine.snapshot().input_code, "www.baidu.com/-=/a=1");
+    }
+
+    #[test]
+    fn literal_url_supports_backspace_and_escape() {
+        let mut engine = Engine::with_builtin_dicts(flypy_config());
+        type_chars(&mut engine, "www.baidu.com");
+        let reply = engine.command(UiCommand::Key(KeyEvent::press(KeyCode::Named(
+            NamedKey::BackSpace,
+        ))));
+        assert_eq!(reply.snapshot.input_code, "www.baidu.co");
+        assert!(reply.effects.is_empty());
+        let reply = engine.command(UiCommand::Key(KeyEvent::press(KeyCode::Named(
+            NamedKey::Escape,
+        ))));
+        assert!(reply.effects.is_empty());
+        assert!(!reply.snapshot.composing);
+        assert!(reply.snapshot.input_code.is_empty());
+    }
+
+    #[test]
+    fn space_commits_no_candidate_raw_input_without_trailing_space() {
+        let mut engine = Engine::with_builtin_dicts(Config::default());
+        let effects = type_chars(&mut engine, "asdfghjkl");
+        assert!(effects.is_empty());
+        let snapshot = engine.snapshot();
+        assert!(snapshot.composing);
+        assert!(snapshot.candidates.is_empty());
+        assert_eq!(snapshot.input_code, "asdfghjkl");
+
+        let reply = engine.command(UiCommand::Key(KeyEvent::press(KeyCode::Named(
+            NamedKey::Space,
+        ))));
+        assert_eq!(
+            reply.effects,
+            vec![EngineEffect::Commit {
+                text: "asdfghjkl".into(),
+                source: CommitSource::RawInput,
+            }]
+        );
+        assert!(!reply.snapshot.composing);
+    }
+
+    #[test]
+    fn literal_url_appends_keypad_digits_until_commit() {
+        let mut engine = Engine::with_builtin_dicts(flypy_config());
+        type_chars(&mut engine, "www.example.com");
+        let reply = engine.command(UiCommand::Key(KeyEvent::press(KeyCode::Named(
+            NamedKey::KP1,
+        ))));
+        assert!(reply.effects.is_empty());
+        assert_eq!(reply.snapshot.input_code, "www.example.com1");
+        let reply = engine.command(UiCommand::Key(KeyEvent::press(KeyCode::Named(
+            NamedKey::Return,
+        ))));
+        assert_eq!(
+            reply.effects,
+            vec![EngineEffect::Commit {
+                text: "www.example.com1".into(),
+                source: CommitSource::RawInput,
+            }]
+        );
     }
 }

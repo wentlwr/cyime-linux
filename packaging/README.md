@@ -69,7 +69,8 @@ cd packaging/arch && makepkg -si
 
 `packaging/arch/PKGBUILD` 依赖 `fcitx5`、`qt6-declarative`、`hicolor-icon-theme`，
 可选依赖 `librime`、`fcitx5-qt`、`fcitx5-gtk`；安装时以 `CYIME_LIBDIR=lib` 调用
-`install.sh`。
+`install.sh`。PKGBUILD 显式设置 `PKGEXT='.pkg.tar'`，发布产物只保留源码 `cyime-1.16.13.tar.gz`
+和未压缩的 Arch 包 `cyime-1.16.13-1-x86_64.pkg.tar`，不再生成 `.pkg.tar.zst`。
 
 ### Fedora / RHEL
 

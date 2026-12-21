@@ -5,6 +5,8 @@
 pkgname=cyime
 pkgver=1.16.13
 pkgrel=1
+# 只产出未压缩的 .pkg.tar 包（以及仓库根的 .tar.gz 源码包），不再生成 .pkg.tar.zst
+PKGEXT='.pkg.tar'
 pkgdesc="CyIME 输入法（Fcitx5 + Qt6/QML + Rust core）"
 arch=('x86_64' 'aarch64')
 url="https://github.com//"
