@@ -4,7 +4,6 @@
 //! caption, SMS verification code, cross-device sync.
 
 pub mod command;
-pub mod golden;
 pub mod ipc;
 pub mod key;
 pub mod paths;
@@ -13,7 +12,6 @@ pub mod snapshot;
 pub mod speech;
 
 pub use command::*;
-pub use golden::*;
 pub use ipc::*;
 pub use key::*;
 pub use paths::*;

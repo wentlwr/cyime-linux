@@ -6,7 +6,7 @@ CyIME 输入法 Linux 移植版的图形配置与诊断前端：**Qt 6 / QML（Q
 - 控制面协议：`cyime-ipc` v3（Unix 域套接字 + 4 字节大端长度 + UTF-8 JSON）
 - 配置来源：守护进程 `ControlRequest`（`get_config` / `set_config` / `get_schemas` / `set_schema` / `get_stats` / `ping`），守护进程不可用时自动降级为本地 CLI（`cyime --json ...`）或内置默认配置
 - 主题来源：`$CYIME_DATA_DIR/themes`、`$XDG_DATA_HOME/cyime/themes`、`$XDG_DATA_DIRS/cyime/themes`、源码 `data/themes`
-- 约定文档：`docs/ARCHITECTURE.md`（Front ends / cyime-ipc / XDG paths）、`CYIME_LINUX_PORTING_PLAN.md` §5 / §8
+- 约定文档：`docs/ARCHITECTURE.md`（Front ends / cyime-ipc / XDG paths）
 
 ## 依赖
 
@@ -36,30 +36,6 @@ cmake --build ui/control-center/build
 ./ui/control-center/build/cyime-control-center
 ```
 
-### 无头冒烟测试（CI 用）
-
-```bash
-QT_QPA_PLATFORM=offscreen timeout 10 ./ui/control-center/build/cyime-control-center --smoke
-```
-
-`--smoke` 行为：
-
-1. 加载 `Main.qml`（QML 模块 `Cyime.ControlCenter`），遍历切换全部 8 个页面（每页间隔 170 ms）；
-2. 打印守护进程模式、CLI 可用性、socket 路径、配置来源/字段数、主题列表、KeySpec 校验样例；
-3. 对控制面发一次 `ping`（守护进程不存在时打印降级结果，不崩溃）；
-4. 循环切换全部主题；用 `SettingsBridge` 做草稿读写与 `discard()` 验证；校验非法按键名；
-5. 约 3 秒后退出：无 QML 警告/错误（`ReferenceError` / `TypeError` / `is not a type` 等）返回 0，否则返回 3。
-
-实测输出关键行：
-
-```
-[smoke] 守护进程模式: offline | 离线模式（守护进程未运行）
-[smoke] socket: /run/user/1000/cyime/control.sock
-[smoke] 主题: 3 当前 aurora 搜索目录: /home/yz/.local/share/cyime/themes | /usr/share/cyime/themes | .../data/themes
-[smoke] 控制面 ping: 降级 transport 守护进程未运行（套接字 /run/user/1000/cyime/control.sock）：没有那个文件或目录
-[smoke] 完成: 页面数 8 ，QML 错误/警告 0
-```
-
 ## 页面
 
 左侧导航 + 右侧内容区，8 个页面：
@@ -85,7 +61,7 @@ ui/control-center/
 ├── qtquickcontrols2.conf        # Controls Style=Basic
 ├── cyime-control-center.desktop
 ├── src/
-│   ├── main.cpp                 # 应用入口、上下文属性、--smoke 驱动
+│   ├── main.cpp                 # 应用入口、上下文属性
 │   ├── DaemonClient.{h,cpp}     # Unix 套接字控制面客户端 + CLI 回退
 │   ├── SettingsBridge.{h,cpp}   # Config 草稿（点路径 get/set）、apply/resetDefault
 │   ├── ThemeBridge.{h,cpp}      # 主题 JSON 加载与 QML 令牌
@@ -104,7 +80,7 @@ ui/control-center/
 - `settingsBridge`（SettingsBridge）：`fields`（点路径扁平化 map，如 `keymap.page_down`）、`config`、`dirty`、`source`/`sourceLabel`/`lastError`；`get(path)`、`set(path, value)`、`apply()`、`discard()`、`refresh()`、`resetDefault()`、`setSchema(id)`、`listSchemas()`。
 - `themeBridge`（ThemeBridge）：`themes`、`activeTheme`、`activeId`、`searchDirs`、`warnings`、`colors`/`metrics`/`fonts`/`dark`/`radius` 与各颜色令牌（`bg`、`panel`、`card`、`textColor`、`subtext`、`border`、`accent`、`accentText`、`selectedBg`、`selectedText`、`preeditBg`、`preeditText`、`danger`、`warning`、`success`、`muted`）；`setActiveTheme(id)`、`reload()`。
 - `keySpec`（KeySpec）：`fromKeyEvent(key, modifiers, nativeVirtualKey, nativeScanCode)`、`displayName(spec)`、`validate(spec)`、`normalize(spec)`。
-- `appInfo`：`version`、`qtVersion`、`protocolVersion`、`sourceDataDir`、`mode`、`smoke`。
+- `appInfo`：`version`、`qtVersion`、`protocolVersion`、`sourceDataDir`、`mode`。
 
 ## 协议对接
 
@@ -156,4 +132,3 @@ ui/control-center/
 - **备份创建**：输出路径留空时由 CLI 在默认备份目录生成带时间戳的文件；成功后自动回填到校验/恢复输入框。
 - **无守护进程时**：`ping`、`get_config` 等全部返回带 `transport=true` 的错误对象；配置退回内置默认值草稿，界面仍可浏览与编辑。
 - **状态栏图标、候选窗口几何** 等桌面环境相关行为不在本应用配置范围内。
-- 本机实测通过：`cmake -G Ninja` 全量构建成功；`QT_QPA_PLATFORM=offscreen timeout 10 ./build/cyime-control-center --smoke` 退出码 0、QML 错误/警告 0；并用本地 Python mock 守护进程验证了 Hello/Welcome 握手与 `ping` 往返（`控制面 ping: ok pong`）。

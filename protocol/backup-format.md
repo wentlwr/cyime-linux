@@ -134,8 +134,7 @@ Android v2 的 manifest 没有 `files` 列表与 `scope/cyime_version` 等字段
 - 完整备份 ZIP 中出现 `.cyime-keys.json`/`cyime-keys.json` 时同样只记录为 legacy 并跳过。
 - 之后 `export_portable()` 会把这条 legacy 记录带入新的 `cyime-portable` 备份的 `legacy` 区（仍不是 `.cyime-keys.json` 文件）。
 
-## 3. 错误与测试
+## 3. 错误
 
 - 错误类型 `BackupError`：`Io`、`InvalidArchive`、`UnsupportedFormat`、`UnsafeEntry`、`CorruptEntry{path, reason}`、`TooManyEntries`、`TooLarge`、`CompressionRatio`、`MissingManifest`、`MissingEntry`、`InvalidManifest`、`UnsupportedPortable`、`UnsupportedScope`、`NotFound`。
-- 集成测试位于 `crates/cyime-backup/tests/backup_tests.rs`，覆盖：完整备份创建-校验-恢复往返与安全副本；dry_run 无副作用；Merge/Replace/SettingsOnly；路径穿越/绝对路径/符号链接/损坏/缺失/多余条目与格式版本；旧归档中插件/剪贴板条目被忽略并记录 skipped/conflict；portable 未知字段往返与三模式导入；`.cyime-keys.json` 只读导入；userdb 版本与 schema 不兼容冲突；受限作用域与 `Models` 拒绝。
 - 未决项：Android BackupManager 端对扩展 manifest 字段的严格解析未在 Android 实机验证；语音配置的具体子文件结构以各模块后续定稿为准（备份层按目录原样打包）；Rime userdb 的 `format_version` 由桌面端 `userdb.json` 维护，尚无自动生成工具。

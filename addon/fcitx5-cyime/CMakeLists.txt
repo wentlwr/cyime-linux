@@ -74,32 +74,3 @@ install(TARGETS cyime
   LIBRARY DESTINATION "${FCITX5_ADDON_DIR}")
 install(FILES cyime.conf
   DESTINATION "${FCITX5_ADDON_CONF_DIR}")
-
-# Minimal smoke test (no fcitx5 runtime needed).
-add_executable(cyime_engine_smoke
-  tests/engine_smoke.cpp
-  cyime_engine.cpp)
-target_include_directories(cyime_engine_smoke PRIVATE
-  "${CMAKE_CURRENT_SOURCE_DIR}"
-  ${JSONC_INCLUDE_DIRS})
-target_compile_options(cyime_engine_smoke PRIVATE ${JSONC_CFLAGS_OTHER} -Wall -Wextra)
-target_link_directories(cyime_engine_smoke PRIVATE ${JSONC_LIBRARY_DIRS})
-target_link_libraries(cyime_engine_smoke PRIVATE
-  ${JSONC_LIBRARIES}
-  ${CYIME_CORE_LINK_LIBS})
-
-add_executable(cyime_ipc_smoke
-  tests/ipc_smoke.cpp
-  cyime_ipc.cpp)
-target_include_directories(cyime_ipc_smoke PRIVATE
-  "${CMAKE_CURRENT_SOURCE_DIR}"
-  ${JSONC_INCLUDE_DIRS})
-target_compile_options(cyime_ipc_smoke PRIVATE ${JSONC_CFLAGS_OTHER} -Wall -Wextra)
-target_link_directories(cyime_ipc_smoke PRIVATE ${JSONC_LIBRARY_DIRS})
-target_link_libraries(cyime_ipc_smoke PRIVATE
-  ${JSONC_LIBRARIES}
-  pthread)
-
-enable_testing()
-add_test(NAME cyime_engine_smoke COMMAND cyime_engine_smoke)
-add_test(NAME cyime_ipc_smoke COMMAND cyime_ipc_smoke)

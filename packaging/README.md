@@ -43,12 +43,6 @@ cmake --build build
 CYIME_BUILD_DIR=build ./packaging/debian/install.sh
 ```
 
-Rust 测试：
-
-```bash
-CARGO_TARGET_DIR=$PWD/target-work/misc cargo test -p cyime-core
-```
-
 ## 打包
 
 ### Debian / Ubuntu

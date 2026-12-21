@@ -127,4 +127,3 @@ cmake --install "$BUILD_DIR"
 
 log "done. Next steps:"
 log "  export CYIME_LIBRIME_DIR=\"${PREFIX}\""
-log "  CARGO_TARGET_DIR=${ROOT_DIR}/target-work/native cargo test -p cyime-rime-sys --features librime"

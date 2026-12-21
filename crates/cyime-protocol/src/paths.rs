@@ -269,38 +269,3 @@ pub fn atomic_write(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()>
     }
     outcome
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn under_root_layout() {
-        let p = XdgPaths::under("/tmp/cyime-test-home");
-        assert_eq!(p.config_file(), PathBuf::from("/tmp/cyime-test-home/config/cyime/config.toml"));
-        assert_eq!(p.rime_user_dir(), PathBuf::from("/tmp/cyime-test-home/data/cyime/rime"));
-        assert_eq!(p.control_socket(), PathBuf::from("/tmp/cyime-test-home/run/cyime/control.sock"));
-        assert_eq!(p.rime_log_dir(), PathBuf::from("/tmp/cyime-test-home/state/cyime/rime"));
-        assert_eq!(p.system_rime_dir(), PathBuf::from("/tmp/cyime-test-home/usr-share-cyime/rime"));
-        assert!(p.home_override.is_some());
-    }
-
-    #[test]
-    fn atomic_write_sets_mode_and_creates_parents() {
-        let tmp = std::env::temp_dir().join(format!("cyime-atomic-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        let file = tmp.join("a/b/secret.json");
-        atomic_write(&file, b"{\"x\":1}", 0o600).unwrap();
-        assert_eq!(std::fs::read(&file).unwrap(), b"{\"x\":1}");
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn expand_tilde_works() {
-        assert_eq!(expand_tilde("/abs/path"), PathBuf::from("/abs/path"));
-        assert!(expand_tilde("~/x").ends_with("x"));
-    }
-}

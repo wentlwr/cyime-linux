@@ -3,7 +3,7 @@
 This document is the binding contract between workspace crates. Implementers must keep the
 signatures below (additive changes are fine, breaking changes require updating every dependent).
 
-Scope contract (v3.2, see `../../CYIME_LINUX_PORTING_PLAN.md`): physical-keyboard desktop IME on
+Scope contract (v3.2): physical-keyboard desktop IME on
 Fcitx5 + Qt6/QML UI + Rust core. 26-key full pinyin and double pinyin (incl. Xiaohe/flypy) are
 P0; sentence rescore (`t9_rerank.onnx` + `t9_rerank.vocab` + `t9_ngram.lm`, legacy prefix) applies
 ONLY to those two schema families via `cyime_protocol::schema_allows_sentence_rescore`.
@@ -21,9 +21,8 @@ cyime-models      -> cyime-protocol
 cyime-backup      -> cyime-protocol
 cyime-media-speech-> cyime-protocol
 cyime-ipc         -> cyime-protocol
-cyime-replay      -> cyime-protocol, cyime-core
-cyime-cli         -> everything (daemon host, CLI)
-xtask             -> none (plain std + optional serde_json)
+cyime-cli         -> cyime-protocol, cyime-core, cyime-config, cyime-ipc, cyime-models, cyime-backup, cyime-media-speech
+xtask             -> cyime-protocol, cyime-core, serde, serde_json, sha2, walkdir, chrono
 ```
 
 No dependency cycles. Do not add a dependency on `cyime-core` from crates above it in this DAG.
@@ -66,8 +65,8 @@ pub fn to_toml(config: &Config) -> Result<String, ConfigError>;
   label_zh, label_en, group, value_json, keywords }`.
 * `docs/settings-map.json`: exactly **169** entries from Android `SettingsPreferences.kt`; each
   `{ "old_key", "new_field", "status": "kept"|"adapted"|"dropped_mobile_only"|"legacy_unknown",
-  "type", "default", "ui", "migration", "note" }`. A unit test enforces count == 169 and valid
-  tags. Dropped mobile-only keys have `new_field: null` and no Linux UI.
+  "type", "default", "ui", "migration", "note" }`. Dropped mobile-only keys have
+  `new_field: null` and no Linux UI.
 * Legacy unknown keys are preserved in `Config::legacy` (`BTreeMap<String, serde_json::Value>`,
   serde default/skip-if-empty) — agent `cyime-config` may add this field to
   `crates/cyime-protocol/src/settings.rs` (additive, update `Default` impl).
@@ -272,7 +271,6 @@ impl ControlClient {
     pub fn request_timeout(&mut self, req: ControlRequest, timeout: Duration) -> Result<ControlResponse, IpcError>;
     pub fn ping(&mut self) -> Result<ControlSuccess, IpcError>;
 }
-pub fn default_handler() -> ... // no: mock test handler only
 ```
 
 * `cyme-protocol::ipc::{write_frame, read_frame, server_handshake, client_handshake}` framing.
@@ -284,7 +282,7 @@ pub fn default_handler() -> ... // no: mock test handler only
 ## cyime-cli (daemon host + CLI)
 
 * `cyime-cli` binary (also `cyimed` alias? name: `cyime`): subcommands `daemon`, `ping`,
-  `status`, `config get/set`, `schema list/set`, `golden run`, `backup create/verify/restore
+  `status`, `config get/set`, `schema list/set`, `backup create/verify/restore
   --portable/--full`, `models list/install/verify/uninstall/rollback`, `dictate`,
   `speech transcribe`, `diagnose`, `deploy check`, `stats`, `audit` (optional).
 * `EngineHost` implements `cyime_ipc::ControlHandler`: owns `Engine` (BuiltinBackend by default,
@@ -294,31 +292,18 @@ pub fn default_handler() -> ... // no: mock test handler only
   delegates to speech worker, with hold-to-talk config.
 * Offline build feature `offline` (default off) disables downloader and network access.
 
-## cyime-replay
-
-```rust
-pub struct ReplayReport { pub case_id: String, pub passed: bool, pub diffs: Vec<StepDiff> }
-pub fn run_case(case: &GoldenCase, engine: &mut Engine) -> ReplayReport;
-pub fn load_corpus(dir: &Path) -> Result<Vec<GoldenCase>, String>;
-pub fn run_corpus(dir: &Path, engine_factory: impl Fn(&str, &serde_json::Value) -> Result<Engine, String>) -> Vec<ReplayReport>;
-```
-Diff reports the first differing field per step (`preedit`, `candidates`, `comments`, `commit`,
-`aux`, `sentence`).
-
 ## xtask
 
-`xtask <cmd>`: `parity [--strict]` (runs golden corpus via cyime-replay, writes
-`target/parity-report.json`), `audit-scope` (source + built-artifact scan for forbidden features;
-fails on counters found), `bench` (micro benchmark of Engine key processing, writes
-`target/bench.json`), `dist --edition lite|full|offline` (stages `target/dist/cyime-<edition>/`),
-`addon build`, `qml build`, `settings-map [--check]`, `licenses`/`sbom`, `new-case` maybe.
+`xtask <cmd>`: `audit-scope` (source scan for removed mobile-only feature references; fails on
+hits), `bench` (micro benchmark of Engine key processing, writes `target/bench.json`),
+`dist --edition lite|full|offline` (stages `target/dist/cyime-<edition>/`),
+`settings-map [--check]`, `licenses`/`sbom`.
 `audit-scope` forbidden tokens: `t9_pinyin`, `t9_layout_rerank`, `merged_layout`, `flick`,
 `glide`, `soft_keyboard`, `vibrator`, `sms_receiver`, `sms_verification`, `caption`, `speaker`,
 `ocr`, `handwriting`, `formula`, `training_export`, `elder_preset`, `volume_key`, `gamepad`,
 `webdav_sync`, `device_pairing`, `remote_typing`,
-`windows_sync`, `non26_sentence_rerank`. It must also whitelist legitimate exceptions (e.g. the
-exclusion lists inside `audit-scope` itself, the test that asserts rejections, `FORBIDDEN_*`
-constants, documentation); use explicit allow-file path list + `audit-allow` comments.
+`windows_sync`, `non26_sentence_rerank`. It uses an explicit allow-file path list and
+`audit-allow` comments for legitimate exceptions inside `audit-scope` itself.
 
 ## Front ends
 

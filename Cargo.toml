@@ -9,7 +9,6 @@ members = [
     "crates/cyime-models",
     "crates/cyime-backup",
     "crates/cyime-media-speech",
-    "crates/cyime-replay",
     "crates/cyime-cli",
     "crates/xtask",
 ]
@@ -19,7 +18,7 @@ version = "1.16.12"
 edition = "2021"
 license = "GPL-3.0-only"
 rust-version = "1.83"
-repository = "https://github.com//"
+repository = "https://github.com/wentlwr/cyime-linux"
 
 [workspace.dependencies]
 cyime-protocol = { path = "crates/cyime-protocol" }
@@ -30,7 +29,6 @@ cyime-ipc = { path = "crates/cyime-ipc" }
 cyime-models = { path = "crates/cyime-models" }
 cyime-backup = { path = "crates/cyime-backup" }
 cyime-media-speech = { path = "crates/cyime-media-speech" }
-cyime-replay = { path = "crates/cyime-replay" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 toml = "0.8"

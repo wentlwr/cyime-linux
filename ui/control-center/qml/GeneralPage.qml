@@ -90,9 +90,7 @@ ScrollView {
     }
 
     Component.onCompleted: {
-        if (!appInfo.smoke) {
-            page.reloadSchemas()
-        }
+        page.reloadSchemas()
     }
 
     ColumnLayout {

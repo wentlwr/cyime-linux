@@ -11,8 +11,6 @@ CyIME 的 Fcitx5 桌面输入法插件（`InputMethodEngineV2`），把 Rust 引
 | `cyime_engine_ffi.h` | 与 `crates/cyime-core/include/cyime_engine_ffi.h` 一致的 C ABI 声明。 |
 | `cyime_ipc.hpp/.cpp` | 守护进程 Unix socket 客户端：4 字节大端长度 + JSON 帧、Hello/Welcome 握手、`get_config`/`dictation_*` 请求、连接退避。 |
 | `cyime.conf` | Fcitx5 addon 描述（`Type=SharedLibrary`、`Library=libcyime`、`Category=InputMethod`、`Version=5.1.25`）。 |
-| `tests/engine_smoke.cpp` | 引擎 smoke 测试（无需 fcitx5 运行）：在 `rime_ice` 上验证组字、候选、空格上屏、转义、翻页/选词命令、ASCII 切换、标点、退格、非法 JSON、stats。 |
-| `tests/ipc_smoke.cpp` | IPC smoke 测试：进程内 Unix socket Mock 服务器验证握手、配置读取、听写开始/轮询/停止/取消、错误响应与请求字段。 |
 
 ## 依赖
 
@@ -35,18 +33,6 @@ cmake --build addon/fcitx5-cyime/build
 
 CMake 会按顺序自动查找 `target-work/addon/{debug,release}/libcyime_core.a`、`target/{release,debug}/libcyime_core.a`；也可用 `-DCYIME_CORE_STATICLIB=/abs/path/libcyime_core.a` 显式指定。插件以 `MODULE` 方式链接该静态库（并链接 `dl`、`m`、`pthread`、`Fcitx5::Core`、`json-c`），使用 `-Wl,--no-undefined` 校验符号完整性，并用 `-Wl,--exclude-libs,ALL` 隐藏 Rust 内部符号。产物为 `build/libcyime.so`。
 
-## 测试
-
-```sh
-cd addon/fcitx5-cyime/build && ctest --output-on-failure
-```
-
-当前结果（2/2 通过）：
-- `cyime_engine_smoke`：引擎可用 `rime_ice`（`rime_ready=1`），`n`/`i` + 空格提交「你」，`!` 全角提交「！」，命令与非法 JSON 行为符合预期。
-- `cyime_ipc_smoke`：Mock 服务器验证 Hello/Welcome（protocol_version=4，component=fcitx5-cyime）、`get_config` payload 解析、听写会话 7 的 start/poll/stop/cancel 及 err 响应。
-
-导出符号检查：`nm -D build/libcyime.so | grep fcitx_addon_factory_instance_cyime` 应看到 `T fcitx_addon_factory_instance_cyime`；`ldd` 依赖 `libFcitx5Core.so.7`、`libjson-c.so.5` 等，无 librime 动态依赖（Rust core 已静态并入）。
-
 ## 安装与启用
 
 ```sh
@@ -56,8 +42,6 @@ cmake --install addon/fcitx5-cyime/build --prefix ~/.local   # 或 --prefix /usr
 - `libcyime.so` 安装到 `${FCITX5_ADDON_DIR}`（默认 `<prefix>/lib/fcitx5`）。
 - `cyime.conf` 安装到 `<prefix>/share/fcitx5/addon`（可用 `-DFCITX5_ADDON_CONF_DIR=` 覆盖）。
 - 重启 fcitx5 后，在 `fcitx5-configtool` 的输入法列表中添加「CyIME」，或 `fcitx5-remote -s cyime` 切换。
-
-无头冒烟（已实测通过）：把 `share/fcitx5/addon/cyime.conf` 与 `lib/fcitx5/libcyime.so` 放入临时目录，设置 `FCITX_DATA_DIRS`、`FCITX_ADDON_DIRS`、`XDG_RUNTIME_DIR` 后运行 `timeout 5 fcitx5 --verbose "default=4,addon.cyime=5"`，日志出现 `Loaded addon cyime` 与 `Found 1 input method(s) in addon cyime`。
 
 ## 运行时行为
 
@@ -97,4 +81,4 @@ cmake --install addon/fcitx5-cyime/build --prefix ~/.local   # 或 --prefix /usr
 - `EngineSnapshot` 无候选高亮字段，选中项高亮用本地启发式（编辑/翻页时推断），与引擎内部高亮可能短暂不同步。
 - 听写 `partial` 只做预览展示，不替换客户端中的已提交文本（最终 `final` 才提交）。
 - 配置仅在插件运行期间按需拉取，守护进程侧的配置热更新需等下一次重试/重载；控制中心修改配置后不会主动推送。
-- 无头环境下无法真实测试键盘注入与候选窗 UI，已用 Fcitx5 动态加载（`Loaded addon cyime`、`Found 1 input method(s) in addon cyime`）和两个 ctest 覆盖核心路径。
+- 无头环境下无法验证键盘注入与候选窗 UI。

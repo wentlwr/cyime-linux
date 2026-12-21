@@ -113,7 +113,8 @@ pub fn run_daemon(paths: XdgPaths, opts: DaemonOptions) -> Result<()> {
     }
 
     let socket_path = opts.socket.clone().unwrap_or_else(|| paths.control_socket());
-    let host = EngineHost::new(paths.clone(), opts.offline || cfg!(feature = "offline"));
+    let mut host = EngineHost::new(paths.clone(), opts.offline || cfg!(feature = "offline"));
+    host.prewarm_speech();
     let shutdown = host.shutdown_flag();
     let handler: Arc<Mutex<dyn ControlHandler>> = Arc::new(Mutex::new(host));
     let reload_handler = handler.clone();

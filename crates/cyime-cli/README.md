@@ -5,12 +5,11 @@ CyIME Linux 的命令行与守护进程宿主：`cyime` 二进制 + `cyime_cli` 
 - `src/host.rs`：`EngineHost` 实现 `cyime_ipc::ControlHandler`，持有 `Engine`、`ConfigStore`、`XdgPaths`、`ModelManager`、`BackupManager`、`SpeechWorker<HostSpeechBackend>`、`Arc<AtomicBool>` shutdown 标志与听写事件队列。
 - `src/daemon.rs`：`run_daemon(paths, opts)` —— 目录准备、`flock` 单实例锁（`paths.lock_file()`）、清理陈旧 socket（`ControlServer::bind` 内置）、`ControlServer` 控制面、pid 文件、SIGINT/SIGTERM 优雅退出并清理 socket/pid、`--detach` 双 fork 后台运行。
 - `src/cli.rs` + `src/main.rs`：clap 子命令。
-- `tests/daemon.rs`：进程内控制面测试 + 真实 `cyime daemon` 子进程端到端测试（离线、无显示/网络）。
 
-## 构建与测试
+## 构建
 
 ```bash
-CARGO_TARGET_DIR=.../target-work/cli cargo test -p cyime-cli
+cargo build -p cyime-cli
 ```
 
 ## 全局选项
@@ -35,7 +34,6 @@ CARGO_TARGET_DIR=.../target-work/cli cargo test -p cyime-cli
 | `config search <query>` | 本地 `SettingsCatalog::search`，离线可用。 |
 | `config reset` | 重置为默认配置（有 daemon 走 `SetConfig`，否则本地保存）。 |
 | `schema list` / `schema set <id>` | 方案列表（无 daemon 时本地 Engine 探测）/ 经 `SetSchema` 切换（必须 daemon）。 |
-| `golden run [--dir tests/corpus]` | `cyime_replay::run_corpus` + 内置词库引擎；有失败时退出码 1。 |
 | `backup create --portable <out.json>` / `--full <out.zip>`（也可 `--portable/--full [--dest PATH] [--scope all\|settings\|rime-user\|speech-config\|models]`） | 便携 JSON 或完整 ZIP 备份（无值时写到 `backups_dir` 带时间戳）。 |
 | `backup verify <file>` | 完整 ZIP 校验或便携 JSON 校验。 |
 | `backup restore <file> [--mode merge\|replace\|settings-only] [--dry-run]` | 恢复（便携 JSON 与 ZIP 均支持；JSON 的 dry-run 只验证可解析性）。 |
@@ -56,7 +54,6 @@ CARGO_TARGET_DIR=.../target-work/cli cargo test -p cyime-cli
 - `cyime-models`：`ModelManager`、`HttpDownloader`/`LocalFileDownloader`、`ModelCatalog::load`（目录查找顺序：`CYIME_MODEL_CATALOG` → 可执行文件相对路径 `../share/cyime/models` 等 → `data/models/catalog.json` → `system_models_dir/catalog.json` → 用户 models 目录）。内置模型目录相对于 catalog 所在目录按 `<id>/<version>` 解析，catalog 所在目录优先于其他内置模型搜索根。
 - `cyime-backup`：`BackupManager`（`ConflictMode`）。
 - `cyime-media-speech`：`SpeechWorker<HostSpeechBackend>`、`transcribe_file`、`Transcript::write_srt`。
-- `cyime-replay`：`run_corpus` / `config_from_case`。
 
 ## 符号输入
 

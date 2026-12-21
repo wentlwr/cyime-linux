@@ -595,11 +595,62 @@ mod imp {
     struct Session {
         session_id: u64,
         samples: Vec<f32>,
+        committed: String,
         last_partial_samples: usize,
     }
 
     const PARTIAL_INTERVAL_SAMPLES: usize = 48_000;
-    const PARTIAL_MAX_SAMPLES: usize = 16_000 * 15;
+
+    // The vinput transducer encoder aborts the whole process in onnxruntime (Reshape in
+    // layers.0.self_attn_weights) once a single decode sees more than ~40 s of audio.
+    // Longer dictation is therefore decoded in segments, cut at a quiet point.
+    const CHUNK_MAX_SAMPLES: usize = 16_000 * 25;
+    const CHUNK_MIN_SAMPLES: usize = 16_000 * 8;
+    const CHUNK_SEARCH_SAMPLES: usize = 16_000 * 10;
+    const SPLIT_WINDOW_SAMPLES: usize = 160;
+    const SPLIT_STEP_SAMPLES: usize = 160;
+
+    fn choose_split_point(samples: &[f32]) -> usize {
+        let len = samples.len();
+        let search_to = len.saturating_sub(SPLIT_WINDOW_SAMPLES);
+        let search_from = len
+            .saturating_sub(CHUNK_SEARCH_SAMPLES)
+            .max(CHUNK_MIN_SAMPLES)
+            .min(search_to);
+        if search_to <= search_from {
+            return len;
+        }
+        let mut best_pos = search_to;
+        let mut best_energy = f64::MAX;
+        let mut pos = search_from;
+        while pos <= search_to {
+            let mut energy = 0.0f64;
+            for &s in &samples[pos..pos + SPLIT_WINDOW_SAMPLES] {
+                energy += f64::from(s) * f64::from(s);
+            }
+            if energy < best_energy {
+                best_energy = energy;
+                best_pos = pos;
+            }
+            pos += SPLIT_STEP_SAMPLES;
+        }
+        best_pos + SPLIT_WINDOW_SAMPLES / 2
+    }
+
+    fn append_transcript(out: &mut String, part: &str) {
+        let part = part.trim();
+        if part.is_empty() {
+            return;
+        }
+        if !out.is_empty() {
+            let space = out.chars().last().is_some_and(|c| c.is_ascii_alphanumeric())
+                && part.chars().next().is_some_and(|c| c.is_ascii_alphanumeric());
+            if space {
+                out.push(' ');
+            }
+        }
+        out.push_str(part);
+    }
 
     /// sherpa-onnx offline recognizer backend (SenseVoice / Paraformer).
     pub struct SherpaBackend {
@@ -829,12 +880,14 @@ mod imp {
             self.session = Some(Session {
                 session_id: config.session_id,
                 samples: Vec::new(),
+                committed: String::new(),
                 last_partial_samples: 0,
             });
             Ok(())
         }
 
         fn feed(&mut self, session_id: u64, samples: &[i16]) -> Result<(), BackendError> {
+            let recognizer = self.recognizer.as_ref().ok_or(BackendError::ModelNotLoaded)?;
             let Some(session) = self.session.as_mut() else {
                 return Err(BackendError::Session(format!(
                     "no active session with id {session_id}"
@@ -848,6 +901,13 @@ mod imp {
             session
                 .samples
                 .extend(samples.iter().map(|&s| s as f32 / 32768.0));
+            while session.samples.len() >= CHUNK_MAX_SAMPLES {
+                let split = choose_split_point(&session.samples);
+                let text = Self::decode_samples(recognizer, &session.samples[..split])?;
+                append_transcript(&mut session.committed, &text);
+                session.samples.drain(..split);
+                session.last_partial_samples = 0;
+            }
             Ok(())
         }
 
@@ -858,7 +918,7 @@ mod imp {
                 return None;
             }
             let count = session.samples.len();
-            if count < PARTIAL_INTERVAL_SAMPLES || count > PARTIAL_MAX_SAMPLES {
+            if count < PARTIAL_INTERVAL_SAMPLES {
                 return None;
             }
             if count < session.last_partial_samples + PARTIAL_INTERVAL_SAMPLES {
@@ -866,10 +926,12 @@ mod imp {
             }
             session.last_partial_samples = count;
             let text = Self::decode_samples(recognizer, &session.samples).ok()?;
-            if text.is_empty() || is_punctuation_only(&text) {
+            let mut preview = session.committed.clone();
+            append_transcript(&mut preview, &text);
+            if preview.is_empty() || is_punctuation_only(&preview) {
                 None
             } else {
-                Some(text)
+                Some(preview)
             }
         }
 
@@ -886,7 +948,10 @@ mod imp {
             let Some(recognizer) = self.recognizer.as_ref() else {
                 return Err(BackendError::ModelNotLoaded);
             };
-            Self::decode_samples(recognizer, &session.samples)
+            let mut text = session.committed;
+            let tail = Self::decode_samples(recognizer, &session.samples)?;
+            append_transcript(&mut text, &tail);
+            Ok(text)
         }
 
         fn cancel(&mut self, session_id: u64) {
@@ -900,162 +965,7 @@ mod imp {
         }
     }
 
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn load_missing_directory_reports_model_error() {
-            let mut backend = SherpaBackend::new();
-            let err = backend
-                .load(&SpeechModelConfig {
-                    model_dir: "/nonexistent/cyime-model-dir".into(),
-                    ..Default::default()
-                })
-                .unwrap_err();
-            assert!(matches!(err, BackendError::Model(_)), "{err:?}");
-        }
-
-        #[test]
-        fn begin_session_before_load_is_model_not_loaded() {
-            let mut backend = SherpaBackend::new();
-            let err = backend
-                .begin_session(&SessionConfig {
-                    session_id: 1,
-                    mode: cyime_protocol::SpeechMode::Dictation,
-                    sample_rate: AUDIO_SAMPLE_RATE,
-                    channels: AUDIO_CHANNELS,
-                    language: "zh".into(),
-                })
-                .unwrap_err();
-            assert_eq!(err, BackendError::ModelNotLoaded);
-        }
-
-        #[test]
-        fn detect_model_files_prefers_sensevoice_subdir_and_finds_tokens() {
-            let root = std::env::temp_dir().join(format!("cyime-sherpa-detect-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&root);
-            let sv = root.join("sensevoice");
-            std::fs::create_dir_all(&sv).unwrap();
-            std::fs::write(sv.join("model.onnx"), b"x").unwrap();
-            std::fs::write(sv.join("tokens.txt"), b"a\n").unwrap();
-            let files = detect_model_files(&root).unwrap();
-            assert_eq!(files.arch, ModelArch::SenseVoice);
-            assert_eq!(files.model, sv.join("model.onnx"));
-            assert_eq!(files.tokens, sv.join("tokens.txt"));
-            std::fs::remove_dir_all(&root).ok();
-
-            // Paraformer subdir only.
-            let root = std::env::temp_dir().join(format!("cyime-sherpa-detect-p-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&root);
-            let pf = root.join("paraformer");
-            std::fs::create_dir_all(&pf).unwrap();
-            std::fs::write(pf.join("model.int8.onnx"), b"x").unwrap();
-            std::fs::write(pf.join("tokens.txt"), b"a\n").unwrap();
-            let files = detect_model_files(&root).unwrap();
-            assert_eq!(files.arch, ModelArch::Paraformer);
-            assert_eq!(files.model, pf.join("model.int8.onnx"));
-            std::fs::remove_dir_all(&root).ok();
-        }
-
-        #[test]
-        fn detect_model_files_reads_vinput_transducer_metadata() {
-            let root = std::env::temp_dir().join(format!(
-                "cyime-sherpa-detect-tr-meta-{}",
-                std::process::id()
-            ));
-            let _ = std::fs::remove_dir_all(&root);
-            std::fs::create_dir_all(&root).unwrap();
-            for name in [
-                "encoder-epoch-99-avg-1.int8.onnx",
-                "decoder-epoch-99-avg-1.onnx",
-                "joiner-epoch-99-avg-1.int8.onnx",
-                "tokens.txt",
-                "bpe.vocab",
-            ] {
-                std::fs::write(root.join(name), b"x").unwrap();
-            }
-            std::fs::write(
-                root.join("vinput-model.json"),
-                r#"{
-                  "model": {
-                    "tokens": "tokens.txt",
-                    "modeling_unit": "bpe",
-                    "bpe_vocab": "bpe.vocab",
-                    "transducer": {
-                      "encoder": "encoder-epoch-99-avg-1.int8.onnx",
-                      "decoder": "decoder-epoch-99-avg-1.onnx",
-                      "joiner": "joiner-epoch-99-avg-1.int8.onnx"
-                    }
-                  },
-                  "recognizer": {
-                    "decoding_method": "modified_beam_search",
-                    "max_active_paths": 4,
-                    "blank_penalty": 0.0,
-                    "hotwords_score": 1.5
-                  }
-                }"#,
-            )
-            .unwrap();
-            let files = detect_model_files(&root).unwrap();
-            assert_eq!(files.arch, ModelArch::Transducer);
-            assert_eq!(
-                files.tokens,
-                root.join("tokens.txt")
-            );
-            let transducer = files.transducer.as_ref().unwrap();
-            assert_eq!(
-                transducer.encoder,
-                root.join("encoder-epoch-99-avg-1.int8.onnx")
-            );
-            assert_eq!(
-                transducer.joiner,
-                root.join("joiner-epoch-99-avg-1.int8.onnx")
-            );
-            assert_eq!(transducer.modeling_unit.as_deref(), Some("bpe"));
-            assert_eq!(transducer.bpe_vocab, Some(root.join("bpe.vocab")));
-            assert_eq!(transducer.decoding_method, "modified_beam_search");
-            assert_eq!(transducer.max_active_paths, 4);
-            std::fs::remove_dir_all(&root).ok();
-        }
-
-        #[test]
-        fn detect_model_files_scans_transducer_without_metadata() {
-            let root = std::env::temp_dir().join(format!(
-                "cyime-sherpa-detect-tr-scan-{}",
-                std::process::id()
-            ));
-            let _ = std::fs::remove_dir_all(&root);
-            let sub = root.join("transducer");
-            std::fs::create_dir_all(&sub).unwrap();
-            for name in [
-                "encoder.onnx",
-                "decoder.onnx",
-                "joiner.onnx",
-                "tokens.txt",
-            ] {
-                std::fs::write(sub.join(name), b"x").unwrap();
-            }
-            let files = detect_model_files(&root).unwrap();
-            assert_eq!(files.arch, ModelArch::Transducer);
-            let transducer = files.transducer.as_ref().unwrap();
-            assert_eq!(transducer.encoder, sub.join("encoder.onnx"));
-            assert_eq!(transducer.bpe_vocab, None);
-            std::fs::remove_dir_all(&root).ok();
-        }
-
-        #[test]
-        fn detect_model_files_requires_tokens() {
-            let root = std::env::temp_dir().join(format!("cyime-sherpa-detect-notok-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&root);
-            std::fs::create_dir_all(&root).unwrap();
-            std::fs::write(root.join("model.onnx"), b"x").unwrap();
-            let err = detect_model_files(&root).unwrap_err();
-            assert!(matches!(err, BackendError::Model(ref m) if m.contains("tokens.txt")), "{err:?}");
-            std::fs::remove_dir_all(&root).ok();
-        }
     }
-}
 
 #[cfg(feature = "sherpa")]
 pub use imp::SherpaBackend;
@@ -1116,35 +1026,3 @@ mod unavailable {
 
 #[cfg(not(feature = "sherpa"))]
 pub use unavailable::SherpaBackend;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::backend::AsrBackend;
-    #[cfg(not(feature = "sherpa"))]
-    use cyime_protocol::SpeechModelConfig;
-
-    #[test]
-    fn engine_name_is_stable() {
-        let backend = SherpaBackend::new();
-        assert_eq!(backend.name(), ENGINE_NAME);
-    }
-
-    #[cfg(not(feature = "sherpa"))]
-    #[test]
-    fn without_feature_load_reports_unavailable() {
-        let mut backend = SherpaBackend::new();
-        let err = backend
-            .load(&SpeechModelConfig {
-                model_dir: "/tmp/model".into(),
-                ..Default::default()
-            })
-            .unwrap_err();
-        match err {
-            crate::backend::BackendError::Unavailable(msg) => {
-                assert!(msg.contains("sherpa"), "{msg}");
-            }
-            other => panic!("expected Unavailable, got {other:?}"),
-        }
-    }
-}

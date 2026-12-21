@@ -1,9 +1,8 @@
-# Build outputs (workspace, nested addon/UI builds, golden generator)
+# Build outputs (workspace, nested addon/UI builds)
 /target
 /target-work
 **/target-work/
 **/build/
-/tests/golden-gen/target/
 *.swp
 *.tmp
 .cache/

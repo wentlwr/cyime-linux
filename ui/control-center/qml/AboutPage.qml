@@ -87,7 +87,7 @@ ScrollView {
 
             Label {
                 Layout.fillWidth: true
-                text: "· docs/ARCHITECTURE.md（Front ends / cyime-ipc / XDG paths 节）\n· CYIME_LINUX_PORTING_PLAN.md §5 / §8\n· crates/cyime-protocol/src/ipc.rs（ControlRequest / ControlSuccess / ControlError）\n· crates/cyime-protocol/src/settings.rs（Config 全部字段）"
+                text: "· docs/ARCHITECTURE.md（Front ends / cyime-ipc / XDG paths 节）\n· crates/cyime-protocol/src/ipc.rs（ControlRequest / ControlSuccess / ControlError）\n· crates/cyime-protocol/src/settings.rs（Config 全部字段）"
                 color: themeBridge.textColor
                 font.pixelSize: 12
                 lineHeight: 1.3

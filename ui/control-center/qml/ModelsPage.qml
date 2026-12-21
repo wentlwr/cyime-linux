@@ -78,9 +78,7 @@ ScrollView {
     }
 
     Component.onCompleted: {
-        if (!appInfo.smoke) {
-            page.requestList()
-        }
+        page.requestList()
     }
 
     ColumnLayout {

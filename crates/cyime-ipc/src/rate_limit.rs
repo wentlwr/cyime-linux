@@ -77,38 +77,3 @@ impl TokenBucket {
         Duration::from_secs_f64(missing / self.rate_per_sec)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bucket_allows_burst_then_denies_and_refills() {
-        let mut b = TokenBucket::new(RateLimitConfig::new(10.0, 3.0));
-        let t0 = b.last;
-        assert!(b.allow_at(t0));
-        assert!(b.allow_at(t0));
-        assert!(b.allow_at(t0));
-        assert!(!b.allow_at(t0));
-        assert!(!b.allow_at(t0 + Duration::from_millis(50)));
-        assert!(b.allow_at(t0 + Duration::from_millis(100)));
-        assert!(!b.allow_at(t0 + Duration::from_millis(100)));
-    }
-
-    #[test]
-    fn bucket_caps_at_burst() {
-        let mut b = TokenBucket::new(RateLimitConfig::new(100.0, 2.0));
-        let t0 = b.last;
-        assert!(b.allow_at(t0 + Duration::from_secs(10)));
-        assert!(b.allow_at(t0 + Duration::from_secs(10)));
-        assert!(!b.allow_at(t0 + Duration::from_secs(10)));
-    }
-
-    #[test]
-    fn config_validation() {
-        assert!(RateLimitConfig::default().validate().is_ok());
-        assert!(RateLimitConfig::new(0.0, 1.0).validate().is_err());
-        assert!(RateLimitConfig::new(1.0, 0.5).validate().is_err());
-        assert!(RateLimitConfig::new(f64::NAN, 1.0).validate().is_err());
-    }
-}

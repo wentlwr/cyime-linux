@@ -16,7 +16,7 @@ Fcitx5 addon `cyime-ui` 的纯 Qt6/QML 界面层（无 QtQuick.Controls 依赖�
 | `DictationOverlay.qml` | 按住说话浮层：录音状态（仅 `recording` 时脉冲）、计时、partial 文本、错误状态。 |
 | `qmldir` | 模块 `Cyime.UI` 的组件清单。 |
 
-对象名（`objectName`）为 `candidateBar`、`extendedPanel`、`dictationOverlay` 等，供 C++ 测试与自动化定位。
+对象名（`objectName`）为 `candidateBar`、`extendedPanel`、`dictationOverlay` 等，供 C++ 侧与自动化定位。
 
 ## 通用接口
 
@@ -90,4 +90,4 @@ Fcitx5 addon `cyime-ui` 的纯 Qt6/QML 界面层（无 QtQuick.Controls 依赖�
 QT_QPA_PLATFORM=offscreen qml6 ui/qml/CandidateBar.qml
 ```
 
-或 `qmlscene`。内置冒烟测试由 `addon/fcitx5-cyime-ui/tests/qml_smoke.cpp` 提供。
+或 `qmlscene`。

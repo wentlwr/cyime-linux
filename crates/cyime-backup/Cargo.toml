@@ -18,4 +18,3 @@ tempfile = { workspace = true }
 rand = { workspace = true }
 walkdir = { workspace = true }
 
-[dev-dependencies]

@@ -1760,34 +1760,9 @@ void CyimeIme::dictationWorkerLoop(uint64_t epoch, WorkerCtx *ctx) {
         ev.text = text;
         post(std::move(ev));
     };
-    cyime::ipc::ControlClient client;
-    if (!client.ensureConnected(400, &ctx->cancel)) {
-        postFailed("语音输入不可用：未连接 CyIME 守护进程");
-        return;
-    }
-    if (ctx->cancel.load()) {
-        return;
-    }
-    auto start = client.dictationStart("dictation", "zh", kDictationStartTimeoutMs, &ctx->cancel);
-    if (!start.ok) {
-        postFailed(start.errMessage.empty() ? "语音输入启动失败" : ("语音输入启动失败：" + start.errMessage));
-        return;
-    }
-    const uint64_t session = start.payloadU64("session_id", 0);
-    if (session == 0) {
-        postFailed("语音输入启动失败：缺少会话编号");
-        return;
-    }
-    {
-        DictationEvent ev;
-        ev.kind = DictationEvent::Started;
-        ev.sessionId = session;
-        post(std::move(ev));
-    }
     MicProcess mic;
     std::string micCommand;
     if (!startMicrophone(mic, micCommand)) {
-        client.dictationCancel(session, 300, &ctx->cancel);
         postFailed("语音输入启动失败：无法启动麦克风采集");
         return;
     }
@@ -1796,6 +1771,151 @@ void CyimeIme::dictationWorkerLoop(uint64_t epoch, WorkerCtx *ctx) {
         MicProcess *mic;
         ~MicReaper() { stopMicrophone(*mic); }
     } micReaper{&mic};
+
+    std::vector<uint8_t> pending;
+    pending.reserve(kMicChunkBytes * 2);
+
+    auto drainMic = [&]() -> bool {
+        if (mic.fd < 0) {
+            return true;
+        }
+        uint8_t buf[4096];
+        for (;;) {
+            const ssize_t n = read(mic.fd, buf, sizeof(buf));
+            if (n > 0) {
+                pending.insert(pending.end(), buf, buf + n);
+                continue;
+            }
+            if (n < 0 && errno == EINTR) {
+                continue;
+            }
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                return true;
+            }
+            return false;
+        }
+    };
+
+    // Capture while the daemon connects and (possibly) loads the speech model.
+    // Audio that arrives before dictation_start replies is buffered and flushed
+    // once the session exists, so the first words after pressing are not lost
+    // to a cold model load or a daemon restart.
+    cyime::ipc::ControlClient client;
+    struct StartResult {
+        std::mutex mutex;
+        bool done = false;
+        bool ok = false;
+        uint64_t session = 0;
+        std::string error;
+    } startResult;
+    std::thread starter([&client, &startResult, ctx]() {
+        bool ok = false;
+        uint64_t session = 0;
+        std::string error;
+        if (!client.ensureConnected(400, &ctx->cancel)) {
+            if (!ctx->cancel.load()) {
+                error = "语音输入不可用：未连接 CyIME 守护进程";
+            }
+        } else if (!ctx->cancel.load()) {
+            auto start = client.dictationStart("dictation", "zh", kDictationStartTimeoutMs, &ctx->cancel);
+            if (start.ok) {
+                session = start.payloadU64("session_id", 0);
+                if (session == 0) {
+                    error = "语音输入启动失败：缺少会话编号";
+                } else {
+                    ok = true;
+                }
+            } else {
+                error = start.errMessage.empty() ? "语音输入启动失败"
+                                                 : ("语音输入启动失败：" + start.errMessage);
+            }
+        }
+        std::lock_guard<std::mutex> lock(startResult.mutex);
+        startResult.ok = ok;
+        startResult.session = session;
+        startResult.error = std::move(error);
+        startResult.done = true;
+    });
+    struct StarterJoiner {
+        std::thread *thread = nullptr;
+        ~StarterJoiner() {
+            if (thread && thread->joinable()) {
+                thread->join();
+            }
+        }
+    } starterJoiner{&starter};
+
+    bool startDone = false;
+    bool startOk = false;
+    uint64_t startSession = 0;
+    std::string startError;
+    bool micInterrupted = false;
+    while (!startDone && !micInterrupted) {
+        if (ctx->cancel.load()) {
+            break;
+        }
+        if (mic.fd >= 0) {
+            struct pollfd pfd {
+                mic.fd, POLLIN, 0
+            };
+            const int pr = ::poll(&pfd, 1, 20);
+            if (pr > 0 && (pfd.revents & (POLLIN | POLLHUP | POLLERR))) {
+                if (!drainMic()) {
+                    micInterrupted = true;
+                    break;
+                }
+            }
+            if (ctx->stop.load()) {
+                // Released before the daemon answered: keep what was captured and
+                // stop the recorder while the start reply is still pending.
+                drainMic();
+                stopMicrophone(mic);
+            }
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        {
+            std::lock_guard<std::mutex> lock(startResult.mutex);
+            if (startResult.done) {
+                startDone = true;
+                startOk = startResult.ok;
+                startSession = startResult.session;
+                startError = startResult.error;
+            }
+        }
+    }
+    if (micInterrupted) {
+        ctx->cancel.store(true);
+    }
+    if (micInterrupted || ctx->cancel.load()) {
+        starter.join();
+        uint64_t created = 0;
+        {
+            std::lock_guard<std::mutex> lock(startResult.mutex);
+            if (startResult.ok) {
+                created = startResult.session;
+            }
+        }
+        if (created != 0) {
+            client.dictationCancel(created, 300, nullptr);
+        }
+        if (micInterrupted) {
+            postFailed("语音输入中断：麦克风采集中断");
+        }
+        return;
+    }
+    starter.join();
+    if (!startOk) {
+        postFailed(startError.empty() ? "语音输入启动失败" : startError);
+        return;
+    }
+    const uint64_t session = startSession;
+    {
+        DictationEvent ev;
+        ev.kind = DictationEvent::Started;
+        ev.sessionId = session;
+        post(std::move(ev));
+    }
 
     bool terminal = false;
     bool gotEvents = false;
@@ -1866,8 +1986,16 @@ void CyimeIme::dictationWorkerLoop(uint64_t epoch, WorkerCtx *ctx) {
         return !terminal;
     };
 
-    std::vector<uint8_t> pending;
-    pending.reserve(kMicChunkBytes * 2);
+    while (pending.size() >= kMicChunkBytes) {
+        if (!sendAudio(pending.data(), kMicChunkBytes)) {
+            if (!terminal) {
+                client.dictationCancel(session, 300, nullptr);
+            }
+            return;
+        }
+        pending.erase(pending.begin(),
+                      pending.begin() + static_cast<std::ptrdiff_t>(kMicChunkBytes));
+    }
     bool stopSent = false;
     bool stopReplyLost = false;
     std::string stopError;

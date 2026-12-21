@@ -15,8 +15,6 @@ QML 源码位于仓库的 `ui/qml/`，编译时通过 Qt 资源系统内嵌为 `
 - 运行时依赖 Qt6 的 Quick/Qml/QuickControls2/Widgets 共享库（`Qt6::QuickControls2`、`Qt6::Widgets`
   当前代码未直接使用，链接用于兼容宿主加载顺序，可按需精简）
 
-Qt6 的 `QT_QPA_PLATFORM=offscreen` 可用，冒烟测试用它无显示运行 QML 引擎。
-
 ## 构建
 
 ```bash
@@ -30,13 +28,11 @@ cmake --build addon/fcitx5-cyime-ui/build
 - `build/libcyime-ui.so`：fcitx5 模块，导出 `fcitx_addon_factory_instance` 等 addon 符号
 - `build/cyime-ui.conf`：addon 注册配置（`Library=libcyime-ui`，`Category=UI`，`OnDemand=True`，
       `[Addon/Dependencies] core:<检测到的 Fcitx5Core 版本>`）
-- `build/qml_smoke`：QML 冒烟测试可执行文件
 
 ### CMake 选项
 
 | 选项 | 默认值 | 说明 |
 | --- | --- | --- |
-| `CYIME_UI_BUILD_TESTS` | `ON` | 构建 `qml_smoke` 并注册 ctest |
 | `CYIME_UI_INSTALL_ADDON` | `ON` | 安装 `libcyime-ui.so` 与 `cyime-ui.conf` |
 | `FCITX5_ADDON_DIR` | `${CMAKE_INSTALL_LIBDIR}/fcitx5` | fcitx5 addon 模块安装目录 |
 | `FCITX5_ADDON_CONF_DIR` | `${CMAKE_INSTALL_DATADIR}/fcitx5/addon` | addon 配置安装目录 |
@@ -66,21 +62,6 @@ sudo cmake --install addon/fcitx5-cyime-ui/build
 安装后重启 fcitx5（例如 `fcitx5 -d -r`），addon 在首次需要显示候选时按需加载。
 `Library=libcyime-ui` 由 fcitx5 的 addon 加载器解析为 `libcyime-ui.so`（与 `/usr/lib/fcitx5`
 中 `libclassicui.so` 的命名一致）。
-
-## 测试
-
-```bash
-cd addon/fcitx5-cyime-ui/build
-QT_QPA_PLATFORM=offscreen ./qml_smoke
-# 或
-ctest --output-on-failure
-```
-
-`tests/qml_smoke.cpp` 用 `QGuiApplication`（offscreen）创建 `QQmlEngine`，从 `qrc:/cyime/ui/`
-加载 `Theme.qml`、`CandidateBar.qml`、`CandidateList.qml`、`ExtendedPanel.qml`、
-`DictationOverlay.qml`，加载 `data/themes/aurora.json` 验证主题解析，
-并断言：无 QML 警告/引用错误、候选模型呈现、点击候选/翻页/扩展/听写信号按预期发出，以及光标弹窗几何（下方/上方翻转、屏幕夹紧、无光标回退与多屏坐标）。
-通过时输出 `qml_smoke: PASS` 并以 0 退出；ctest 以 `PASS_REGULAR_EXPRESSION` 匹配该行。
 
 ## 与 fcitx5-cyime 的关系
 
@@ -136,8 +117,8 @@ ctest --output-on-failure
   的投影依赖合成器。
 - 听写浮层的脉冲/计时由 QML `Timer` 驱动，而 fcitx5 进程的 Qt 事件循环仅在至少有一个面板
   可见时由 addon 的 `EventSourceTime` 泵驱动；面板隐藏后计时暂停属预期。
-- 扩展面板的 `sentenceCandidates`/`spanCandidates`/`detail` 数据模型已在 QML 中实现并有
-  测试覆盖，但 C++ 侧目前只映射 bulk 候选、aux 过滤码（来自 `auxUp` 文本）；整句/分段候选
+- 扩展面板的 `sentenceCandidates`/`spanCandidates`/`detail` 数据模型已在 QML 中实现，
+  但 C++ 侧目前只映射 bulk 候选、aux 过滤码（来自 `auxUp` 文本）；整句/分段候选
   尚未接线，未注入数据时对应区域隐藏。
 - 未实现 Wlroots 输入弹出层协议（`zwp_input_popup_surface_v2`）、未编译 QtQuick.Controls 控件，
   界面全部为 `QtQuick` 基础元素与内联组件。

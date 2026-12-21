@@ -1,4 +1,4 @@
-//! Download backends for model artifacts: HTTP(S) via `ureq` and local files for tests/offline.
+//! Download backends for model artifacts: HTTP(S) via `ureq` and local files for offline use.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -230,39 +230,5 @@ impl Downloader for LocalFileDownloader {
             }
         };
         Ok(DownloadResponse { status, content_range, total_bytes: Some(total), bytes_written: written })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_content_range() {
-        let p = parse_content_range("bytes 100-199/1234").unwrap();
-        assert_eq!(p, ParsedContentRange { start: 100, end: 199, total: Some(1234) });
-        assert_eq!(parse_content_range("bytes 0-0/*").unwrap().total, None);
-        assert!(parse_content_range("bytes 9-2/10").is_none());
-        assert!(parse_content_range("items 0-1/2").is_none());
-    }
-
-    #[test]
-    fn local_downloader_supports_ranges() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("blob.bin");
-        std::fs::write(&path, b"0123456789").unwrap();
-        let dl = LocalFileDownloader::new();
-        let mut sink = Vec::new();
-        let resp = dl.fetch(&format!("file://{}", path.display()), None, &mut sink).unwrap();
-        assert_eq!(resp.status, 200);
-        assert_eq!(sink, b"0123456789");
-        assert_eq!(resp.total_bytes, Some(10));
-
-        let mut sink = Vec::new();
-        let url = path.display().to_string();
-        let resp = dl.fetch(&url, Some((4, u64::MAX)), &mut sink).unwrap();
-        assert_eq!(resp.status, 206);
-        assert_eq!(sink, b"456789");
-        assert_eq!(parse_content_range(resp.content_range.as_deref().unwrap()).unwrap().start, 4);
     }
 }

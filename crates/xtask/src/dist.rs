@@ -42,7 +42,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
     for (src, dst) in [
         ("data/themes", "share/cyime/themes"),
         ("data/models", "share/cyime/models"),
-        ("data/settings", "share/cyime/settings"),
     ] {
         copy_dir(&root.join(src), &stage.join(dst), &mut copied)?;
     }

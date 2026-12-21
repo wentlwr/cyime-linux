@@ -390,6 +390,24 @@ impl EngineHost {
         resolve_speech_model_dir(&self.paths, &self.engine.config().speech).is_some()
     }
 
+    /// Load the configured speech model ahead of the first dictation so a cold
+    /// model load does not delay the start of the audio session.
+    pub fn prewarm_speech(&mut self) {
+        let cfg = self.engine.config().speech.clone();
+        if !cfg.enabled || self.speech.model_loaded() {
+            return;
+        }
+        let Some(model_dir) = resolve_speech_model_dir(&self.paths, &cfg) else {
+            return;
+        };
+        let _ = self.speech.handle(SpeechRequest::LoadModel(SpeechModelConfig {
+            model_dir: model_dir.display().to_string(),
+            language: cfg.language.clone(),
+            punctuation: cfg.punctuation,
+            vad: cfg.vad,
+        }));
+    }
+
     fn apply_config(&mut self, config: Config) {
         let new_model_dir = resolve_speech_model_dir(&self.paths, &config.speech)
             .map(|p| p.display().to_string());
@@ -404,6 +422,9 @@ impl EngineHost {
                 || loaded.vad != config.speech.vad;
             reload_speech = reload_speech || path_changed || options_changed;
         }
+        let had_speech_model = self.speech.model_loaded();
+        let was_enabled = self.engine.config().speech.enabled;
+        let speech_enabled = config.speech.enabled;
         self.engine.update_config(config);
         if reload_speech && self.speech.model_loaded() {
             let events = self.speech.handle(SpeechRequest::UnloadModel);
@@ -413,6 +434,10 @@ impl EngineHost {
                     self.active_sessions.remove(&session_id);
                 }
             }
+        }
+        let toggled_on = speech_enabled && !was_enabled;
+        if toggled_on || (reload_speech && had_speech_model) {
+            self.prewarm_speech();
         }
     }
 

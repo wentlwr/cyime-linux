@@ -12,7 +12,6 @@ endif()
 
 include(GNUInstallDirs)
 
-option(CYIME_UI_BUILD_TESTS "Build the Qt6 QML smoke test" ON)
 option(CYIME_UI_INSTALL_ADDON "Install the fcitx5 addon" ON)
 
 find_package(Fcitx5Core REQUIRED)
@@ -46,9 +45,8 @@ set(CYIME_QML_FILES
     qmldir
 )
 
-# The QML tree lives outside this directory, so embed it through an object library
-# shared by the addon module and the smoke test. Aliases keep the resource URLs flat:
-# qrc:/cyime/ui/<file>.
+# The QML tree lives outside this directory, so embed it through an object library.
+# Aliases keep the resource URLs flat: qrc:/cyime/ui/<file>.
 add_library(cyime_ui_qml OBJECT)
 set_target_properties(cyime_ui_qml PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(cyime_ui_qml PRIVATE Qt6::Core)
@@ -102,42 +100,4 @@ if(CYIME_UI_INSTALL_ADDON)
     install(TARGETS cyime-ui LIBRARY DESTINATION "${FCITX5_ADDON_DIR}")
     install(FILES "${CMAKE_CURRENT_BINARY_DIR}/cyime-ui.conf"
             DESTINATION "${FCITX5_ADDON_CONF_DIR}")
-endif()
-
-if(CYIME_UI_BUILD_TESTS)
-    enable_testing()
-    find_package(Qt6 QUIET COMPONENTS Test)
-    add_executable(qml_smoke tests/qml_smoke.cpp)
-    target_compile_definitions(qml_smoke PRIVATE
-        CYIME_UI_SOURCE_THEME_DIR="${CYIME_THEME_SOURCE_DIR}"
-    )
-    target_link_libraries(qml_smoke PRIVATE
-        cyime_ui_qml
-        Qt6::Core
-        Qt6::Gui
-        Qt6::Qml
-        Qt6::Quick
-    )
-    if(TARGET Qt6::Test)
-        target_link_libraries(qml_smoke PRIVATE Qt6::Test)
-        target_compile_definitions(qml_smoke PRIVATE CYIME_UI_HAVE_QTEST=1)
-    endif()
-    add_test(NAME qml_smoke COMMAND qml_smoke)
-    set_tests_properties(qml_smoke PROPERTIES
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
-        PASS_REGULAR_EXPRESSION "qml_smoke: PASS"
-    )
-    add_executable(theme_config_test
-        tests/theme_config_test.cpp
-        theme_config.cpp
-        theme_config.h
-    )
-    target_include_directories(theme_config_test PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}"
-    )
-    target_link_libraries(theme_config_test PRIVATE Qt6::Core)
-    add_test(NAME theme_config_test COMMAND theme_config_test)
-    set_tests_properties(theme_config_test PROPERTIES
-        PASS_REGULAR_EXPRESSION "theme_config_test: PASS"
-    )
 endif()

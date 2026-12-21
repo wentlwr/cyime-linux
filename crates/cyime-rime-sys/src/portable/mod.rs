@@ -1,7 +1,7 @@
 //! Pure-Rust equivalents of the portable C++20 native code.
 //!
 //! Every function mirrors the corresponding C++ implementation bit for bit
-//! (verified by `tests/portable_parity.rs`), so the crate remains usable and
+//! so the crate remains usable and
 //! testable without a C++ toolchain.
 
 pub mod algebra;

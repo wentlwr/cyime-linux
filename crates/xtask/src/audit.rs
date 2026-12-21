@@ -1,5 +1,5 @@
-//! Source scan for removed mobile-only features. Test directories, xtask itself and explicitly
-//! listed data tables are exempt; a line is exempt only with a `audit-allow: <reason>` comment.
+//! Source scan for removed mobile-only features. xtask itself and explicitly listed data tables
+//! are exempt; a line is exempt only with a `audit-allow: <reason>` comment.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -49,14 +49,10 @@ const SCAN_ROOTS: &[&str] = &[
     "data",
     "packaging",
     "scripts",
-    "tests",
     "native",
 ];
 
 fn exempt(relative: &str) -> bool {
-    let in_test_tree = relative.starts_with("tests/")
-        || relative.starts_with("crates/xtask/tests/")
-        || relative.contains("/tests/");
     relative.starts_with("crates/xtask/")
         || relative.starts_with("crates/cyime-models/")
         || relative.starts_with("native/")
@@ -64,10 +60,7 @@ fn exempt(relative: &str) -> bool {
         || relative == "crates/cyime-protocol/src/lib.rs"
         || relative == "crates/cyime-config/src/migrate.rs"
         || relative == "scripts/gen-symbol-data.py"
-        || relative == "data/settings/settings-map.json"
         || relative == "data/models/catalog.json"
-        || in_test_tree
-        || relative.starts_with("tests/corpus/")
 }
 
 fn audit_allow_reason(line: &str) -> Option<&str> {

@@ -28,7 +28,6 @@ cyime-ipc = { workspace = true }
 cyime-models = { workspace = true }
 cyime-backup = { workspace = true }
 cyime-media-speech = { workspace = true }
-cyime-replay = { workspace = true }
 clap = { version = "=4.5.23", features = ["derive"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -37,6 +36,3 @@ fs2 = { workspace = true }
 chrono = { workspace = true }
 libc = { workspace = true }
 
-[dev-dependencies]
-tempfile = { workspace = true }
-serde_json = { workspace = true }

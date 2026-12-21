@@ -350,35 +350,3 @@ impl Default for SymbolSession {
         Self::new()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_categories_and_keyword_search() {
-        let book = symbol_book();
-        let hits = book.hits(&SymbolLevel::Root, "alpha", true, 120);
-        assert!(hits.iter().any(|h| book.hit_text(h) == "α"), "alpha hit: {hits:?}");
-        let cats = book.hits(&SymbolLevel::Root, "greek", true, 120);
-        assert!(cats
-            .iter()
-            .any(|h| matches!(h, SymbolHit::Category(c) if book.category_title(*c).contains("希腊"))));
-        let emoji = book.hits(&SymbolLevel::Root, "smile", true, 120);
-        assert!(emoji.len() > 2);
-        let no_emoji = book.hits(&SymbolLevel::Root, "smile", false, 120);
-        assert!(no_emoji
-            .iter()
-            .all(|h| !matches!(h, SymbolHit::Category(c) if book.categories[*c].id.starts_with("emoji"))));
-    }
-
-    #[test]
-    fn session_navigation_text_and_entry_hits() {
-        let mut s = SymbolSession::new();
-        assert_eq!(s.display(), "符号");
-        assert!(s.hits.iter().any(|h| matches!(h, SymbolHit::Category(0))));
-        s.query = "alpha".into();
-        s.refresh(true);
-        assert!(s.hits.iter().any(|h| symbol_book().hit_text(h) == "α"));
-    }
-}

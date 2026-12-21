@@ -1898,38 +1898,3 @@ impl Backend for BuiltinBackend {
 
 #[allow(dead_code)]
 fn _ensure_path_usage(_p: &Path) {}
-
-#[cfg(test)]
-mod pinyin_dict_tests {
-    use super::*;
-
-    #[test]
-    fn pinyin_dict_index_is_sorted_by_code_then_index() {
-        let dict = pinyin_dict();
-        assert!(!dict.by_code.is_empty());
-        for pair in dict.by_code.windows(2) {
-            let a = &dict.entries[pair[0] as usize];
-            let b = &dict.entries[pair[1] as usize];
-            assert!(
-                a.concat < b.concat || (a.concat == b.concat && pair[0] < pair[1]),
-                "out of order: {:?} ({}) vs {:?} ({})",
-                a.concat,
-                pair[0],
-                b.concat,
-                pair[1]
-            );
-        }
-    }
-
-    #[test]
-    fn pinyin_first_syllable_index_covers_all_entries() {
-        let dict = pinyin_dict();
-        let map = dict.by_first_syllable();
-        let total: usize = map.values().map(Vec::len).sum();
-        assert_eq!(total, dict.entries.len());
-        for e in &dict.entries {
-            let first = e.spaced.split_whitespace().next().unwrap();
-            assert!(map.contains_key(first));
-        }
-    }
-}

@@ -77,11 +77,9 @@ ApplicationWindow {
     Component.onCompleted: {
         root.syncThemeFromConfig()
         root.syncUiModeFromConfig()
-        if (!appInfo.smoke) {
-            var r = settingsBridge.refresh()
-            if (r && r.message) {
-                globalBar.fromResult(r)
-            }
+        var r = settingsBridge.refresh()
+        if (r && r.message) {
+            globalBar.fromResult(r)
         }
     }
 

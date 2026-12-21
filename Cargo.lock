@@ -269,12 +269,10 @@ dependencies = [
  "cyime-media-speech",
  "cyime-models",
  "cyime-protocol",
- "cyime-replay",
  "fs2",
  "libc",
  "serde",
  "serde_json",
- "tempfile",
 ]
 
 [[package]]
@@ -286,7 +284,6 @@ dependencies = [
  "fs2",
  "serde",
  "serde_json",
- "tempfile",
  "thiserror 1.0.69",
  "toml",
 ]
@@ -298,7 +295,6 @@ dependencies = [
  "cyime-protocol",
  "serde",
  "serde_json",
- "tempfile",
  "thiserror 1.0.69",
 ]
 
@@ -318,7 +314,6 @@ dependencies = [
  "base64",
  "cyime-protocol",
  "hound",
- "libc",
  "serde",
  "serde_json",
  "thiserror 1.0.69",
@@ -351,18 +346,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cyime-replay"
-version = "1.16.12"
-dependencies = [
- "cyime-core",
- "cyime-protocol",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 1.0.69",
-]
-
-[[package]]
 name = "cyime-rime-sys"
 version = "1.16.12"
 dependencies = [
@@ -372,7 +355,6 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
- "tempfile",
  "thiserror 1.0.69",
 ]
 
@@ -1301,7 +1283,6 @@ dependencies = [
  "chrono",
  "cyime-core",
  "cyime-protocol",
- "cyime-replay",
  "serde",
  "serde_json",
  "sha2",

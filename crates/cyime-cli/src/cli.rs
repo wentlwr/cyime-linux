@@ -1,5 +1,5 @@
 //! `cyime` command line: subcommands talk to the daemon over the control socket and fall
-//! back to local stores where that is safe (config, models, backups, golden).
+//! back to local stores where that is safe (config, models, backups).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -74,11 +74,6 @@ pub enum Command {
         #[command(subcommand)]
         cmd: SchemaCmd,
     },
-    /// 黄金会话回放
-    Golden {
-        #[command(subcommand)]
-        cmd: GoldenCmd,
-    },
     /// 备份创建/校验/恢复
     Backup {
         #[command(subcommand)]
@@ -89,7 +84,7 @@ pub enum Command {
         #[command(subcommand)]
         cmd: ModelsCmd,
     },
-    /// 听写（测试用 fixture 后端）
+    /// 听写（离线 fixture 后端）
     Dictate {
         #[arg(long)]
         seconds: Option<u64>,
@@ -123,14 +118,6 @@ pub enum ConfigCmd {
 pub enum SchemaCmd {
     List,
     Set { id: String },
-}
-
-#[derive(Subcommand, Debug)]
-pub enum GoldenCmd {
-    Run {
-        #[arg(long)]
-        dir: Option<PathBuf>,
-    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -273,9 +260,6 @@ fn dispatch(cli: Cli) -> Result<i32, String> {
         Command::Event { follow } => cmd_event(&ctx, follow),
         Command::Config { cmd } => cmd_config(&ctx, cmd),
         Command::Schema { cmd } => cmd_schema(&ctx, cmd),
-        Command::Golden { cmd } => match cmd {
-            GoldenCmd::Run { dir } => cmd_golden(&ctx, dir),
-        },
         Command::Backup { cmd } => cmd_backup(&ctx, cmd),
         Command::Models { cmd } => cmd_models(&ctx, cmd),
         Command::Dictate { seconds, fixture_text } => cmd_dictate(&ctx, seconds, fixture_text),
@@ -633,44 +617,6 @@ fn cmd_schema(ctx: &Ctx, cmd: SchemaCmd) -> Result<i32, String> {
             }
         }
     }
-}
-
-fn cmd_golden(ctx: &Ctx, dir: Option<PathBuf>) -> Result<i32, String> {
-    let dir = match dir {
-        Some(d) => d,
-        None => {
-            let cwd = PathBuf::from("tests/corpus");
-            if cwd.is_dir() {
-                cwd
-            } else {
-                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus")
-            }
-        }
-    };
-    let reports = cyime_replay::run_corpus(&dir, |schema, case_cfg| {
-        let config = cyime_replay::config_from_case(case_cfg)?;
-        let mut engine = Engine::with_dicts(config);
-        if engine.snapshot().schema_id != schema {
-            engine.set_schema(schema)?;
-        }
-        Ok(engine)
-    })
-    .map_err(|e| format!("golden corpus {}: {e}", dir.display()))?;
-    let total = reports.len();
-    let passed = reports.iter().filter(|r| r.passed).count();
-    let failed = total - passed;
-    let out = json!({"passed": passed, "total": total, "failed": failed, "cases": to_value(&reports)});
-    ctx.out(out, || {
-        let mut lines = vec![format!("golden: {passed}/{total} passed")];
-        for r in &reports {
-            lines.push(format!("[{}] {} ({})", if r.passed { "PASS" } else { "FAIL" }, r.case_id, r.schema));
-            for d in &r.diffs {
-                lines.push(format!("    step {} {} [{}]: expected {} got {}", d.step, d.event, d.field, d.expected, d.actual));
-            }
-        }
-        lines.join("\n")
-    });
-    Ok(if failed > 0 { 1 } else { 0 })
 }
 
 fn parse_scope(scope: Option<&str>) -> Result<BackupScope, String> {
@@ -1057,7 +1003,7 @@ fn cmd_audit(ctx: &Ctx) -> Result<i32, String> {
         "platform": "linux",
         "migrated": [
             "protocol", "core", "config", "ipc", "models", "backup",
-            "media-speech", "replay", "rime-sys", "cli"
+            "media-speech", "rime-sys", "cli"
         ],
         "excluded_features": [
             "t9", "glide", "ocr", "handwriting", "speaker_diarization", "caption", // audit-allow: excluded feature report

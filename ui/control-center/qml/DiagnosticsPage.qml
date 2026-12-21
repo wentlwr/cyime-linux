@@ -8,7 +8,7 @@ ScrollView {
     contentWidth: availableWidth
     contentHeight: content.implicitHeight + 36
 
-    property string pingText: "尚未测试"
+    property string pingText: "未检测"
     property bool pingOk: false
     property string statsText: ""
     property bool statsOk: true
@@ -114,10 +114,8 @@ ScrollView {
     }
 
     Component.onCompleted: {
-        if (!appInfo.smoke) {
-            page.loadStats()
-            page.runDiagnose()
-        }
+        page.loadStats()
+        page.runDiagnose()
     }
 
     ColumnLayout {

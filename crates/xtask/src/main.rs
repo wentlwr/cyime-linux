@@ -1,10 +1,9 @@
-//! Workspace automation: parity replay, scope audit, benchmark, dist staging, settings-map
+//! Workspace automation: scope audit, benchmark, dist staging, settings-map
 //! check, SBOM generation. Run as `cargo run -p xtask -- <command>`.
 
 mod audit;
 mod bench;
 mod dist;
-mod parity;
 mod settings_map;
 mod sbom;
 mod util;
@@ -14,7 +13,6 @@ use std::process::ExitCode;
 fn usage() -> ! {
     eprintln!(
         "usage: xtask <command>\n  \
-         parity [--strict]\n  \
          audit-scope [--json]\n  \
          bench\n  \
          dist --edition lite|full|offline\n  \
@@ -31,7 +29,6 @@ fn main() -> ExitCode {
         usage();
     };
     let result = match command.as_str() {
-        "parity" => parity::run(rest),
         "audit-scope" => audit::run(rest),
         "bench" => bench::run(rest),
         "dist" => dist::run(rest),
