@@ -1,20 +1,25 @@
 Package: cyime
-Version: 1.16.12-1
+Version: 1.16.13-1
 Section: utils
 Priority: optional
-Architecture: any
+Architecture: amd64
+Installed-Size: 351400
 Maintainer: CyIME Linux Port <cyime@localhost>
-Homepage: https://github.com//
-Installed-Size: 9000
+Homepage: https://github.com/kingzcheung/CyIME
 Depends: fcitx5 (>= 5.1),
-         libfcitx5core7 (>= 5.1) | libfcitx5core,
-         libc6 (>= 2.38),
+         libfcitx5core7 (>= 5.1) | libfcitx5core7t64 | libfcitx5core,
+         libjson-c5,
+         libc6 (>= 2.39),
          libgcc-s1,
-         libstdc++6,
-         libqt6core6 (>= 6.5) | libqt6core6t64,
-         libqt6gui6 (>= 6.5),
-         libqt6qml6 (>= 6.5),
-         libqt6quick6 (>= 6.5),
+         libstdc++6 (>= 13),
+         libqt6core6 (>= 6.5) | libqt6core6t64 (>= 6.5),
+         libqt6gui6 (>= 6.5) | libqt6gui6t64 (>= 6.5),
+         libqt6widgets6 | libqt6widgets6t64,
+         libqt6network6 | libqt6network6t64,
+         libqt6qml6 | libqt6qml6t64,
+         libqt6quick6 | libqt6quick6t64,
+         libqt6opengl6 | libqt6opengl6t64,
+         libqt6quickcontrols2-6 | libqt6quickcontrols2-6t64,
          qml6-module-qtquick,
          qml6-module-qtquick-controls,
          qml6-module-qtquick-layouts,
@@ -27,7 +32,6 @@ Recommends: fcitx5-frontend-gtk3,
             librime1
 Suggests: fcitx5-config-qt
 Description: CyIME input method for Linux (Fcitx5 + Qt6/QML + Rust core)
- CyIME is a Chinese input method ported from Android to Linux.
- It ships a Fcitx5 input method addon (libcyime.so) backed by the
- Rust core, a Qt6/QML candidate panel and UI addon (libcyime-ui.so),
- a built-in symbol/emoji panel, themes, and a control center.
+ CyIME is a Chinese input method with a Fcitx5 addon backed by a
+ Rust core plus a Qt6/QML candidate panel and control center. This
+ package bundles the offline Vinput X-ASR speech model and themes.

@@ -1,6 +1,6 @@
 # CyIME Linux 打包与安装
 
-版本：`1.16.12`（`CYIME_VERSION`）。所有发行版打包脚本都收敛到同一份安装布局，
+版本：`1.16.13`（`CYIME_VERSION`）。所有发行版打包脚本都收敛到同一份安装布局，
 统一由 [`packaging/debian/install.sh`](debian/install.sh) 安装（PKGBUILD、RPM spec、
 Nix 表达式均调用它），可用 [`packaging/check-layout.sh`](check-layout.sh) 做离线校验。
 
@@ -50,10 +50,10 @@ CYIME_BUILD_DIR=build ./packaging/debian/install.sh
 ```bash
 # 准备源码暂存树（含 debian/ 的安装脚本与 control）
 packaging/debian/install.sh --root /tmp/cyime-stage
-dpkg-deb --build /tmp/cyime-stage cyime_1.16.12-1_amd64.deb
+dpkg-deb --build /tmp/cyime-stage cyime_1.16.13-1_amd64.deb
 ```
 
-`packaging/debian/control` 中包名 `cyime`，版本 `1.16.12-1`，依赖 `fcitx5 (>= 5.1)`、
+`packaging/debian/control` 中包名 `cyime`，版本 `1.16.13-1`，依赖 `fcitx5 (>= 5.1)`、
 `libfcitx5core7`、Qt6 6.5+ 运行库与 `qml6-module-qtquick*` 模块；推荐安装
 `fcitx5-frontend-*` 与 `librime1`。`postinst` 负责刷新 desktop 数据库并提示启用
 用户服务，`prerm` 清理停用的 autostart/服务链接。
@@ -62,8 +62,8 @@ dpkg-deb --build /tmp/cyime-stage cyime_1.16.12-1_amd64.deb
 
 ```bash
 # 仓库根生成源码包
-git archive --format=tar.gz --prefix=cyime-1.16.12/ -o cyime-1.16.12.tar.gz HEAD
-cp cyime-1.16.12.tar.gz packaging/arch/
+git archive --format=tar.gz --prefix=cyime-1.16.13/ -o cyime-1.16.13.tar.gz HEAD
+cp cyime-1.16.13.tar.gz packaging/arch/
 cd packaging/arch && makepkg -si
 ```
 

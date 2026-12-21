@@ -91,7 +91,7 @@ ui/control-center/
 ### 握手与帧
 
 - 帧格式：4 字节大端无符号长度 + UTF-8 JSON；最大帧 32 MiB。
-- 连接后客户端发送 `Hello`：`{"protocol_version":4,"component":"cyime-control-center","version":"1.16.12","capabilities":[],"pid":<pid>}`。
+- 连接后客户端发送 `Hello`：`{"protocol_version":4,"component":"cyime-control-center","version":"1.16.13","capabilities":[],"pid":<pid>}`。
 - 读取 `Welcome`：要求 `accepted == true` 且 `protocol_version == 4`，记录 `server_version` 与 `capabilities`。
 - 之后请求/响应一对一。请求是 `ControlRequest`（`#[serde(tag="type", rename_all="snake_case")]`）：如 `{"type":"ping"}`、`{"type":"get_config"}`、`{"type":"set_config","config":{...完整 Config...}}`、`{"type":"get_schemas"}`、`{"type":"set_schema","id":"..."}`、`{"type":"get_stats"}`。
 - 响应为 `{"type":"ok","payload":{"type":"<variant>",...}}` 或 `{"type":"err","code":"...","message":"..."}`。`ControlSuccess` 变体标签（snake_case）：`pong`、`capabilities`、`config`、`schemas`、`stats`、`snapshot`、`reply`、`backup`、`verify`、`restore`、`dictation_started`、`dictation_events`、`ack`。

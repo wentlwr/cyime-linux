@@ -30,7 +30,7 @@ ScrollView {
                 rowSpacing: 6
 
                 Label { text: "应用版本"; color: themeBridge.subtext; font.pixelSize: 12 }
-                Label { text: String(appInfo.version || "1.16.12"); color: themeBridge.textColor; font.pixelSize: 12 }
+                Label { text: String(appInfo.version || "1.16.13"); color: themeBridge.textColor; font.pixelSize: 12 }
                 Label { text: "控制面协议版本"; color: themeBridge.subtext; font.pixelSize: 12 }
                 Label { text: "v" + String(appInfo.protocolVersion || 4); color: themeBridge.textColor; font.pixelSize: 12 }
                 Label { text: "组件标识"; color: themeBridge.subtext; font.pixelSize: 12 }

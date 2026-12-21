@@ -31,10 +31,12 @@ Rectangle {
     property int currentPage: -1
     property int totalPages: -1
     property bool extendedActive: false
+    property bool symbolActive: false
 
     signal candidateClicked(int index)
     signal pageRequested(bool next)
     signal expandClicked()
+    signal symbolRequested()
 
     readonly property int safeCursor: preeditCursor < 0 ? 0 : Math.max(0, Math.min(preeditCursor, preedit.length))
     readonly property string cursorBefore: preeditCursor >= 0 ? preedit.slice(0, safeCursor) : ""
@@ -211,6 +213,14 @@ Rectangle {
                     enabled: root.hasNext
                     onClicked: root.requestPage(true)
                 }
+            }
+
+            BarButton {
+                objectName: "symbolButton"
+                theme: root.theme
+                glyph: "符"
+                active: root.symbolActive
+                onClicked: root.symbolRequested()
             }
 
             BarButton {

@@ -3,4 +3,5 @@ Theme 1.0 Theme.qml
 CandidateBar 1.0 CandidateBar.qml
 CandidateList 1.0 CandidateList.qml
 ExtendedPanel 1.0 ExtendedPanel.qml
+SymbolPanel 1.0 SymbolPanel.qml
 DictationOverlay 1.0 DictationOverlay.qml

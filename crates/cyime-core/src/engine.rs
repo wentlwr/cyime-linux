@@ -555,19 +555,24 @@ impl Engine {
     }
 
     fn commit_raw(&mut self, effects: &mut Vec<EngineEffect>) -> bool {
+        self.commit_raw_with_suffix("", effects)
+    }
+
+    fn commit_raw_with_suffix(&mut self, suffix: &str, effects: &mut Vec<EngineEffect>) -> bool {
         let input_before = self.backend.input();
         let pre_candidates = self.candidates.clone();
         let Some(raw) = self.backend.commit_raw() else {
             return false;
         };
         self.clear_composition_state();
+        let text = format!("{raw}{suffix}");
         self.last_commit = Some(LastCommit {
-            text: raw.clone(),
+            text: text.clone(),
             input: input_before,
             comment: None,
             candidates: pre_candidates,
         });
-        self.emit_commit(raw, CommitSource::RawInput, effects);
+        self.emit_commit(text, CommitSource::RawInput, effects);
         true
     }
 
@@ -1101,8 +1106,16 @@ impl Engine {
     }
 
     fn handle_key(&mut self, ev: KeyEvent) -> Vec<EngineEffect> {
-        if ev.release || ev.repeat {
+        if ev.release {
             return Vec::new();
+        }
+        if ev.repeat {
+            let repeat_backspace = ev.code == KeyCode::Named(NamedKey::BackSpace)
+                && !has_command_modifier(ev.mods)
+                && (self.symbol.is_some() || self.editor.is_some() || self.backend.is_composing());
+            if !repeat_backspace {
+                return Vec::new();
+            }
         }
         self.stats.keys_routed += 1;
         let mut effects: Vec<EngineEffect> = Vec::new();
@@ -1217,6 +1230,14 @@ impl Engine {
                         return effects;
                     }
                     _ => {}
+                }
+            }
+
+            if !cmd_mod {
+                if let Some(digit) = crate::keymap::keypad_digit_char(&ev) {
+                    if self.commit_raw_with_suffix(&digit.to_string(), &mut effects) {
+                        return effects;
+                    }
                 }
             }
 
@@ -1388,5 +1409,159 @@ impl Engine {
             self.clear_composition_state();
         }
         self.emit_commit(mapped.to_string(), CommitSource::Engine, effects);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn composing_engine(input: &str) -> Engine {
+        let mut engine = Engine::with_builtin_dicts(Config::default());
+        for c in input.chars() {
+            engine.command(UiCommand::Key(KeyEvent::press(KeyCode::Char(c))));
+        }
+        assert!(engine.is_composing());
+        assert!(!engine.snapshot().candidates.is_empty());
+        engine
+    }
+
+    fn keypad_digits() -> [(NamedKey, char); 10] {
+        [
+            (NamedKey::KP0, '0'),
+            (NamedKey::KP1, '1'),
+            (NamedKey::KP2, '2'),
+            (NamedKey::KP3, '3'),
+            (NamedKey::KP4, '4'),
+            (NamedKey::KP5, '5'),
+            (NamedKey::KP6, '6'),
+            (NamedKey::KP7, '7'),
+            (NamedKey::KP8, '8'),
+            (NamedKey::KP9, '9'),
+        ]
+    }
+
+    #[test]
+    fn main_row_digit_does_not_commit_raw_input() {
+        for digit in '0'..='9' {
+            let mut engine = composing_engine("nihao");
+            let raw_commit = EngineEffect::Commit {
+                text: format!("nihao{digit}"),
+                source: CommitSource::RawInput,
+            };
+            let reply = engine.command(UiCommand::Key(KeyEvent::press(KeyCode::Char(digit))));
+            assert!(!reply.effects.contains(&raw_commit));
+        }
+    }
+
+    #[test]
+    fn main_row_digit_four_selects_fourth_candidate() {
+        let mut engine = composing_engine("nihao");
+        assert!(engine.candidates.len() >= 4);
+        let expected = engine.candidates[3].effective_commit().to_string();
+        assert!(!expected.is_empty());
+        let reply = engine.command(UiCommand::Key(KeyEvent::press(KeyCode::Char('4'))));
+        assert_eq!(
+            reply.effects,
+            vec![EngineEffect::Commit {
+                text: expected,
+                source: engine.candidates[3].source.into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn numpad_digit_commits_raw_input_plus_digit() {
+        for (key, digit) in keypad_digits() {
+            let mut engine = composing_engine("nihao");
+            let reply = engine.command(UiCommand::Key(KeyEvent::press(KeyCode::Named(key))));
+            assert_eq!(
+                reply.effects,
+                vec![EngineEffect::Commit {
+                    text: format!("nihao{digit}"),
+                    source: CommitSource::RawInput,
+                }]
+            );
+            let snapshot = engine.snapshot();
+            assert!(!snapshot.composing);
+            assert!(snapshot.input_code.is_empty());
+            assert!(snapshot.candidates.is_empty());
+        }
+    }
+
+    #[test]
+    fn digits_after_numpad_raw_commit_are_forwarded() {
+        let mut engine = composing_engine("nihao");
+        let reply = engine.command(UiCommand::Key(KeyEvent::press(KeyCode::Named(
+            NamedKey::KP1,
+        ))));
+        assert_eq!(
+            reply.effects,
+            vec![EngineEffect::Commit {
+                text: "nihao1".into(),
+                source: CommitSource::RawInput,
+            }]
+        );
+        for code in [
+            KeyCode::Char('2'),
+            KeyCode::Char('3'),
+            KeyCode::Named(NamedKey::KP4),
+        ] {
+            let ev = KeyEvent::press(code);
+            let reply = engine.command(UiCommand::Key(ev.clone()));
+            assert_eq!(reply.effects, vec![EngineEffect::ForwardKey(ev)]);
+        }
+    }
+
+    #[test]
+    fn ctrl_digit_still_forwards() {
+        for code in [KeyCode::Char('1'), KeyCode::Named(NamedKey::KP1)] {
+            let mut engine = composing_engine("nihao");
+            let ev = KeyEvent::press(code).with_mods(Modifiers::CTRL);
+            let reply = engine.command(UiCommand::Key(ev.clone()));
+            assert_eq!(reply.effects, vec![EngineEffect::ForwardKey(ev)]);
+            assert!(engine.is_composing());
+        }
+    }
+
+    fn repeat(code: KeyCode) -> KeyEvent {
+        let mut ev = KeyEvent::press(code);
+        ev.repeat = true;
+        ev
+    }
+
+    #[test]
+    fn repeated_backspace_deletes_back_to_empty_composition() {
+        let backspace = KeyCode::Named(NamedKey::BackSpace);
+        let mut engine = composing_engine("nihao");
+        let reply = engine.command(UiCommand::Key(KeyEvent::press(backspace.clone())));
+        assert_eq!(reply.snapshot.input_code, "niha");
+
+        for expected in ["nih", "ni", "n", ""] {
+            let reply = engine.command(UiCommand::Key(repeat(backspace.clone())));
+            assert_eq!(reply.snapshot.input_code, expected);
+            assert!(reply.effects.is_empty());
+        }
+        assert!(!engine.is_composing());
+    }
+
+    #[test]
+    fn repeated_backspace_after_composition_is_empty_stops() {
+        let backspace = KeyCode::Named(NamedKey::BackSpace);
+        let mut engine = composing_engine("a");
+        let reply = engine.command(UiCommand::Key(KeyEvent::press(backspace.clone())));
+        assert!(!reply.snapshot.composing);
+
+        let reply = engine.command(UiCommand::Key(repeat(backspace)));
+        assert!(reply.effects.is_empty());
+        assert!(!reply.snapshot.composing);
+    }
+
+    #[test]
+    fn repeated_non_backspace_key_is_ignored() {
+        let mut engine = composing_engine("ni");
+        let reply = engine.command(UiCommand::Key(repeat(KeyCode::Char('h'))));
+        assert_eq!(reply.snapshot.input_code, "ni");
+        assert!(reply.effects.is_empty());
     }
 }

@@ -1,6 +1,7 @@
 #include "cyime_ui.h"
 #include "popup_geometry.h"
 #include "theme_config.h"
+#include "symbol_data.h"
 
 #include <fcitx-utils/key.h>
 #include <fcitx-utils/keysym.h>
@@ -60,6 +61,9 @@ public slots:
     void onCandidateClicked(int index) { ui_->onCandidateClicked(index); }
     void onPageRequested(bool next) { ui_->onPageRequested(next); }
     void onExpandClicked() { ui_->onExpandClicked(); }
+    void onSymbolRequested() { ui_->onSymbolRequested(); }
+    void onSymbolChosen(const QString &text) { ui_->onSymbolChosen(text); }
+    void onSymbolClosed() { ui_->onSymbolClosed(); }
     void onExtendedCandidateClicked(int index) {
         ui_->onExtendedCandidateClicked(index);
     }
@@ -229,9 +233,11 @@ bool fcitx::CyimeUI::ensureQt() {
         createView(QStringLiteral("ExtendedPanel.qml"), false, &extendedRoot_));
     dictationView_.reset(createView(QStringLiteral("DictationOverlay.qml"),
                                     false, &dictationRoot_));
+    symbolView_.reset(createView(QStringLiteral("SymbolPanel.qml"),
+                                 false, &symbolRoot_));
 
     for (QQuickView *view : {barView_.get(), extendedView_.get(),
-                             dictationView_.get()}) {
+                             dictationView_.get(), symbolView_.get()}) {
         if (!view) {
             continue;
         }
@@ -248,6 +254,10 @@ bool fcitx::CyimeUI::ensureQt() {
                 if (dictationView_ && dictationView_->isVisible()) {
                     positionDictation();
                 }
+            } else if (view == symbolView_.get()) {
+                if (symbolView_ && symbolView_->isVisible()) {
+                    positionSymbol();
+                }
             }
         });
         QObject::connect(view, &QWindow::heightChanged, view, [this, view]() {
@@ -263,6 +273,10 @@ bool fcitx::CyimeUI::ensureQt() {
                 if (dictationView_ && dictationView_->isVisible()) {
                     positionDictation();
                 }
+            } else if (view == symbolView_.get()) {
+                if (symbolView_ && symbolView_->isVisible()) {
+                    positionSymbol();
+                }
             }
         });
     }
@@ -275,6 +289,8 @@ bool fcitx::CyimeUI::ensureQt() {
                          SLOT(onPageRequested(bool)));
         QObject::connect(barRoot_, SIGNAL(expandClicked()), bridge_.get(),
                          SLOT(onExpandClicked()));
+        QObject::connect(barRoot_, SIGNAL(symbolRequested()), bridge_.get(),
+                         SLOT(onSymbolRequested()));
     }
     if (extendedRoot_) {
         QObject::connect(extendedRoot_, SIGNAL(candidateClicked(int)),
@@ -282,6 +298,12 @@ bool fcitx::CyimeUI::ensureQt() {
                          SLOT(onExtendedCandidateClicked(int)));
         QObject::connect(extendedRoot_, SIGNAL(closeRequested()),
                          bridge_.get(), SLOT(onExtendedClosed()));
+    }
+    if (symbolRoot_) {
+        QObject::connect(symbolRoot_, SIGNAL(symbolChosen(QString)),
+                         bridge_.get(), SLOT(onSymbolChosen(QString)));
+        QObject::connect(symbolRoot_, SIGNAL(closeRequested()), bridge_.get(),
+                         SLOT(onSymbolClosed()));
     }
     if (dictationRoot_) {
         QObject::connect(dictationRoot_, SIGNAL(pressEnded()), bridge_.get(),
@@ -369,6 +391,7 @@ void fcitx::CyimeUI::watchEvents() {
                 }
                 if (prev != next) {
                     hideExtendedPanelInternal();
+                    hideSymbolPanelInternal();
                 }
                 refreshPanel(next);
             }));
@@ -424,6 +447,9 @@ void fcitx::CyimeUI::watchEvents() {
                 if (dictationView_ && dictationView_->isVisible()) {
                     positionDictation();
                 }
+                if (symbolView_ && symbolView_->isVisible()) {
+                    positionSymbol();
+                }
             }));
 
     watchers_.emplace_back(
@@ -439,6 +465,11 @@ void fcitx::CyimeUI::watchEvents() {
             pre, [this](fcitx::GlobalConfigReloadedEvent &) {
                 loadTheme();
                 applyThemeToAll();
+                symbolDataLoaded_ = false;
+                symbolGroups_.clear();
+                if (symbolPanelActive_) {
+                    ensureSymbolData();
+                }
             }));
 }
 
@@ -570,6 +601,7 @@ void fcitx::CyimeUI::applyThemeToAll() {
     applyThemeToRoot(barRoot_);
     applyThemeToRoot(extendedRoot_);
     applyThemeToRoot(dictationRoot_);
+    applyThemeToRoot(symbolRoot_);
 }
 
 fcitx::InputContext *fcitx::CyimeUI::trackedContext() const {
@@ -692,6 +724,9 @@ void fcitx::CyimeUI::refreshPanel(fcitx::InputContext *ic) {
     setItemProperty(barRoot_, "hasNext", hasNext);
     setItemProperty(barRoot_, "currentPage", currentPage);
     setItemProperty(barRoot_, "totalPages", totalPages);
+    setItemProperty(barRoot_, "symbolActive",
+                    symbolPanelActive_ || preedit == QStringLiteral("符号") ||
+                        preedit.startsWith(QStringLiteral("符号 ·")));
 
     if (extendedRoot_ && extendedActive_) {
         const QVariantList all = buildAllCandidates(list);
@@ -757,6 +792,7 @@ void fcitx::CyimeUI::hideInputPanels() {
     }
     setItemProperty(barRoot_, "extendedActive", false);
     hideExtendedPanelInternal();
+    hideSymbolPanelInternal();
     stopPumpIfIdle();
 }
 
@@ -903,6 +939,79 @@ void fcitx::CyimeUI::onPageRequested(bool next) {
     refreshPanel(ic);
 }
 
+void fcitx::CyimeUI::onSymbolRequested() {
+    if (symbolPanelActive_) {
+        hideSymbolPanelInternal();
+        return;
+    }
+    if (!ensureQt() || !symbolRoot_ || !symbolView_) {
+        return;
+    }
+    ensureSymbolData();
+    if (symbolGroups_.isEmpty()) {
+        FCITX_WARN() << "cyime-ui: symbol data is unavailable";
+        return;
+    }
+    hideExtendedPanelInternal();
+    symbolPanelActive_ = true;
+    setItemProperty(barRoot_, "symbolActive", true);
+    if (!symbolView_->isVisible()) {
+        symbolView_->show();
+    }
+    positionSymbol();
+    startPump();
+}
+
+void fcitx::CyimeUI::ensureSymbolData() {
+    if (symbolDataLoaded_) {
+        return;
+    }
+    cyime_ui::SymbolPanelData data = cyime_ui::loadSymbolPanelData();
+    symbolDataLoaded_ = true;
+    symbolGroups_ = data.groups;
+    if (symbolGroups_.isEmpty()) {
+        FCITX_WARN() << "cyime-ui: embedded symbols.tsv produced no groups";
+        return;
+    }
+    setItemProperty(symbolRoot_, "groups", symbolGroups_);
+}
+
+void fcitx::CyimeUI::onSymbolChosen(const QString &text) {
+    if (text.isEmpty()) {
+        return;
+    }
+    fcitx::InputContext *ic = trackedContext();
+    if (!ic) {
+        return;
+    }
+    if (!ic->inputPanel().preedit().empty()) {
+        ic->reset();
+    }
+    ic->commitString(text.toStdString());
+}
+
+void fcitx::CyimeUI::onSymbolClosed() {
+    hideSymbolPanelInternal();
+}
+
+void fcitx::CyimeUI::positionSymbol() {
+    if (!symbolView_) {
+        return;
+    }
+    placeNearCursor(trackedContext(), symbolView_.get(), 8, false);
+}
+
+void fcitx::CyimeUI::hideSymbolPanelInternal() {
+    symbolPanelActive_ = false;
+    if (symbolView_ && symbolView_->isVisible()) {
+        symbolView_->hide();
+    }
+    if (barRoot_) {
+        setItemProperty(barRoot_, "symbolActive", false);
+    }
+    stopPumpIfIdle();
+}
+
 void fcitx::CyimeUI::onExpandClicked() {
     if (extendedActive_) {
         hideExtendedPanelInternal();
@@ -1009,7 +1118,7 @@ void fcitx::CyimeUI::processQtEvents() {
 
 bool fcitx::CyimeUI::anyPanelVisible() const {
     for (const QQuickView *view : {barView_.get(), extendedView_.get(),
-                                   dictationView_.get()}) {
+                                   dictationView_.get(), symbolView_.get()}) {
         if (view && view->isVisible()) {
             return true;
         }

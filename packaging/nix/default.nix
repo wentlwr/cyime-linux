@@ -11,7 +11,7 @@ let
 in
 stdenv.mkDerivation rec {
   pname = "cyime";
-  version = "1.16.12";
+  version = "1.16.13";
 
   # 仓库根目录（packaging/nix/default.nix 的上两级）
   src = lib.cleanSource ../..;

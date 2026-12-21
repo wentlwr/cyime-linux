@@ -1,5 +1,5 @@
 Name:           cyime
-Version:        1.16.12
+Version:        1.16.13
 Release:        1%{?dist}
 Summary:        CyIME input method (Fcitx5 + Qt6/QML + Rust core)
 License:        GPL-3.0-only
@@ -64,5 +64,8 @@ DESTDIR=%{buildroot} CYIME_LIBDIR=lib64 ./packaging/debian/install.sh
 %{_prefix}/lib/systemd/user/cyime-daemon.service
 
 %changelog
+* Sun Dec 21 2026 CyIME Linux Port <cyime@localhost> - 1.16.13-1
+- Speech dictation startup/long-audio improvements and upstream attribution.
+
 * Fri Dec 18 2026 CyIME Linux Port <cyime@localhost> - 1.16.12-1
 - Initial Linux desktop port packaging (Fcitx5 + Qt6/QML + Rust core).

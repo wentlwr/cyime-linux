@@ -36,11 +36,15 @@ set(FCITX5_ADDON_CONF_DIR "${CMAKE_INSTALL_DATADIR}/fcitx5/addon" CACHE PATH "In
 get_filename_component(CYIME_QML_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../ui/qml" ABSOLUTE)
 get_filename_component(CYIME_THEME_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../data/themes" ABSOLUTE)
 
+get_filename_component(CYIME_SYMBOL_TSV
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../crates/cyime-core/resources/symbols.tsv"
+    ABSOLUTE)
 set(CYIME_QML_FILES
     Theme.qml
     CandidateList.qml
     CandidateBar.qml
     ExtendedPanel.qml
+    SymbolPanel.qml
     DictationOverlay.qml
     qmldir
 )
@@ -65,9 +69,23 @@ qt_add_resources(cyime_ui_qml "cyime_ui_qml"
     FILES ${CYIME_QML_ABS_FILES}
 )
 
+if(NOT EXISTS "${CYIME_SYMBOL_TSV}")
+    message(FATAL_ERROR "Missing symbol data: ${CYIME_SYMBOL_TSV}")
+endif()
+add_library(cyime_ui_data OBJECT)
+set_target_properties(cyime_ui_data PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(cyime_ui_data PRIVATE Qt6::Core)
+set_source_files_properties("${CYIME_SYMBOL_TSV}" PROPERTIES QT_RESOURCE_ALIAS "symbols.tsv")
+qt_add_resources(cyime_ui_data "cyime_ui_data"
+    PREFIX "/cyime/data"
+    FILES "${CYIME_SYMBOL_TSV}"
+)
+
 add_library(cyime-ui MODULE
     cyime_ui.cpp
     cyime_ui.h
+    symbol_data.cpp
+    symbol_data.h
     theme_config.cpp
     theme_config.h
 )
@@ -84,6 +102,7 @@ target_link_libraries(cyime-ui PRIVATE
     Qt6::QuickControls2
     Qt6::Widgets
     cyime_ui_qml
+    cyime_ui_data
 )
 # CMake adds the "lib" prefix for MODULE libraries, so OUTPUT_NAME cyime-ui gives
 # libcyime-ui.so as referenced by Library=libcyime-ui in cyime-ui.conf.

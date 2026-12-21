@@ -350,3 +350,66 @@ impl Default for SymbolSession {
         Self::new()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn root_hits(query: &str) -> Vec<SymbolHit> {
+        symbol_book().hits(&SymbolLevel::Root, query, true, MAX_SYMBOL_HITS)
+    }
+
+    #[test]
+    fn kana_aliases_find_japanese_category_and_entries() {
+        for query in [
+            "jiaming",
+            "pingjiaming",
+            "pianjiaming",
+            "hiragana",
+            "katakana",
+            "kana",
+        ] {
+            let jp = root_hits(query).into_iter().find_map(|hit| match hit {
+                SymbolHit::Category(cat)
+                    if symbol_book().category_title(cat) == "日文符号" =>
+                {
+                    Some(cat)
+                }
+                _ => None,
+            });
+            assert!(
+                jp.is_some(),
+                "query {query} should find japaneseSymbols category"
+            );
+        }
+        let jp = root_hits("jiaming")
+            .into_iter()
+            .find_map(|hit| match hit {
+                SymbolHit::Category(cat)
+                    if symbol_book().category_title(cat) == "日文符号" =>
+                {
+                    Some(cat)
+                }
+                _ => None,
+            })
+            .expect("japanese category");
+        let entries = symbol_book().hits(
+            &SymbolLevel::Category(jp),
+            "katakana",
+            true,
+            MAX_SYMBOL_HITS,
+        );
+        assert!(entries
+            .iter()
+            .any(|hit| symbol_book().hit_text(hit) == "カ"));
+    }
+
+    #[test]
+    fn bianhao_alias_finds_numeric_category() {
+        let hits = root_hits("bianhao");
+        assert!(hits.iter().any(|hit| matches!(
+            hit,
+            SymbolHit::Category(cat) if symbol_book().category_title(*cat) == "数字序号"
+        )));
+    }
+}

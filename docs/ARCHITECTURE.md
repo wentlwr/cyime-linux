@@ -138,8 +138,13 @@ impl Engine {
 2. Apply command, increment revision once, return `accepted: true` with effects.
 
 Key semantics (plan §3.5/§4.3/§5.2):
-* `KeyEvent.release == true` or `repeat == true` → accepted, no state change, no effects
-  (hold-to-talk lives in the front end/daemon, not the key state machine).
+* `KeyEvent.release == true` → accepted, no state change, no effects.
+* `KeyEvent.repeat == true` → accepted, no state change, no effects, except unmodified
+  `BackSpace` while composing, symbol panel, or sentence editor is active: it follows normal
+  backward-deletion routing (removing input code / aux code / symbol query / editor span one
+  step per repeat). Once the composition is empty, subsequent repeat `BackSpace` events are
+  ignored rather than forwarded. Hold-to-talk lives in the front end/daemon, not the key state
+  machine.
 * While `ascii_mode` and not composing → forward the key untouched (except configured mode
   toggles? no: `ascii_mode` passes letters through; Shift ascii toggles are handled by Fcitx5).
 * Keymap shortcuts from `config.keymap` (+ `config.keys` patch already merged by config layer):
@@ -166,6 +171,14 @@ Key semantics (plan §3.5/§4.3/§5.2):
   typed query and `emoji_enabled`); candidates carry `CandidateSource::Symbol` and commit with
   `CommitSource::Symbol`. Data: `crates/cyime-core/resources/symbols.tsv` (5234 rows, 56 categories)
   embedded via `include_str!`; `crates/cyime-core/src/symbols.rs` exposes `symbol_book()`.
+* UI symbol picker: the candidate bar's 「符」 button (`CandidateBar.symbolRequested`) opens the
+  addon's Qt/QML `ui/qml/SymbolPanel.qml` instead of injecting a key. The addon embeds
+  `symbols.tsv` as a Qt resource (`addon/fcitx5-cyime-ui/symbol_data.cpp`), groups it into
+  12 categories (common, punctuation, numbers, math/units, Greek/Latin, pinyin/zhuyin,
+  enclosed characters, Japanese, Korean, graphics/arrows, Emoji, kaomoji) with sections/chips and a grid.
+  Choosing a symbol resets any pending composition and calls `InputContext::commitString` on the
+  tracked input context, so it works without going through the Rust engine state machine; the
+  Rust `SymbolSession` remains available via the shortcut and extended panel.
 * `BuiltinBackend` ships a deterministic, compact dictionary (TSV resources in
   `crates/cyime-core/resources/`): pinyin full (rime_ice), Xiaohe/flypy double pinyin, natural
   code, wubi86 basic; user dictionary (pinned/forgotten/frequency) in memory + optional JSON file.

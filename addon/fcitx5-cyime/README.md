@@ -48,7 +48,7 @@ cmake --install addon/fcitx5-cyime/build --prefix ~/.local   # 或 --prefix /usr
 - **输入法注册**：`listInputMethods()` 返回唯一 entry `("cyime", "CyIME", "zh_CN", "cyime")`，`setConfigurable(false)`；无独立 Fcitx5 配置界面。
 - **引擎实例**：每个 InputContext 惰性创建一个 `cyime::Engine`（以 `ic->uuid()` 的十六进制字符串为 key；失焦清理时惰性移除）。创建顺序：守护进程配置 + 配置里的 schema（默认 `rime_ice`）→ 配置 + 默认 schema → 全默认。若守护进程不可达则直接用 `NULL` 配置启动，输入路径不受阻塞。
 - **配置读取**：首次按键/激活时尝试 `get_config`（超时 300ms），失败按 3 秒退避重试；拿到配置后对已有引擎调用 `reload_config` 并更新语音触发键/schema。
-- **按键映射**：`keyEvent` 将 Fcitx5 `KeyEvent` 转成 protocol `KeyEvent`（可打印字符用 `Char`（大写字母折叠为小写并保留 Shift 修饰），空格与命名键用 NamedKey 名如 `space`、`Return`、`BackSpace`、`Escape`、`Page_Up`/`Page_Down`、`Up`/`Down`、`KP_Enter`、`Multi_key`、修饰键本身等；修饰键数组取 `KeyStates::toString()` 的 Shift/Control/Alt/Super/CapsLock 名称）。重复事件用 80ms 内同 `rawKey()` 启发式判定（Fcitx5 事件不携带 repeat 标志）。无法映射的键直接返回、不消费。
+- **按键映射**：`keyEvent` 将 Fcitx5 `KeyEvent` 转成 protocol `KeyEvent`（可打印字符用 `Char`（大写字母折叠为小写并保留 Shift 修饰），空格与命名键用 NamedKey 名如 `space`、`Return`、`BackSpace`、`Escape`、`Page_Up`/`Page_Down`、`Up`/`Down`、`KP_Enter`、`Multi_key`、修饰键本身等；修饰键数组取 `KeyStates::toString()` 的 Shift/Control/Alt/Super/CapsLock 名称）。重复事件优先读取 `KeyState::Repeat`，缺失时用 80ms 内同 `rawKey()` 启发式判定；退格长按在组合期间会连续向前删除，组合删空后剩余重复事件被吞掉直到松开。无法映射的键直接返回、不消费。
 - **回复处理**：`commit` → `ic->commitString`；`delete_surrounding` → 按字符数调用 `ic->deleteSurroundingText(-before, before+after)`（UTF-8 字节数转换为 Unicode 字符数）；`forward_key` → 交给 Fcitx5 继续分发（`event.forwardKey` 逻辑）；`notify` → `showCustomInputMethodInformation`。
 - **面板**：第一行只显示实际按下的按键——`input_code` 非空时 preedit 直接使用 `input_code`（光标置于末尾），否则回退到 `preedit.text`（`preedit.style == "inline"` 同时 `setClientPreedit`）；`auxUp` 仅用于 `aux.label` 或状态消息，不再重复显示 `input_code`；候选面板用 `CommonCandidateList`（`setPageSize(page.page_size)`（3–6）、`setPage(page.page)`、每条 `CandidateWord` 只含文本与 label，不设置 comment 拼音，label 为 1..6，点击回调发 `SelectCandidateGlobal` 并在主线程应用回复）；`ic->updatePreedit()` 在 accept 之前调用。
 - **消费策略**：只要 `snapshot.composing` 为真、存在效果（commit/delete/notify 等）、preedit 非空或候选非空，就消费按键；否则不消费，交给应用。选词/翻页候选间高亮索引靠本地在 Left/Right ±1 与翻页归零的启发式维护（`EngineSnapshot` 未暴露 highlight 字段）。
@@ -57,7 +57,7 @@ cmake --install addon/fcitx5-cyime/build --prefix ~/.local   # 或 --prefix /usr
 
 - **套接字路径**：与协议 `XdgPaths::from_env()` 一致。`CYIME_HOME` 存在时用 `$CYIME_HOME/run/cyime/control.sock`；否则运行时目录取 `XDG_RUNTIME_DIR`，未设置时取 `XDG_STATE_HOME`（再退 `$HOME/.local/state`）+ `/run`，再拼 `/cyime/control.sock`。
 - **帧格式**：4 字节大端长度 + JSON 负载；单帧上限 8 MiB；socket 为非阻塞 + `poll` 超时。
-- **握手**：连接后发送 `Hello`：`{"protocol_version":4,"component":"fcitx5-cyime","version":"1.16.12","capabilities":[],"pid":<pid>}`，读取 `Welcome` 并校验 `accepted:true` 与 `protocol_version==4`，否则断开降级。
+- **握手**：连接后发送 `Hello`：`{"protocol_version":4,"component":"fcitx5-cyime","version":"1.16.13","capabilities":[],"pid":<pid>}`，读取 `Welcome` 并校验 `accepted:true` 与 `protocol_version==4`，否则断开降级。
 - **请求/响应**：一一对应，响应为 `{"type":"ok","payload":{...}}` 或 `{"type":"err","code":"...","message":"..."}`。
   - `{"type":"get_config"}` → `payload.type == "config"`（含 `schema`、`keymap.voice_trigger`、`keymap.voice_trigger_mode`、`keys.set/clear.voice_trigger`）
   - `{"type":"dictation_start","mode":"dictation","language":"zh"}` → `payload.type == "dictation_started"`、`session_id`

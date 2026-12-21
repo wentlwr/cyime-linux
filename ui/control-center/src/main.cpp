@@ -17,7 +17,7 @@ int main(int argc, char **argv)
     QGuiApplication app(argc, argv);
     QCoreApplication::setOrganizationName(QStringLiteral("CyIME"));
     QCoreApplication::setApplicationName(QStringLiteral("cyime-control-center"));
-    QCoreApplication::setApplicationVersion(QStringLiteral("1.16.12"));
+    QCoreApplication::setApplicationVersion(QStringLiteral("1.16.13"));
     QQuickStyle::setStyle(QStringLiteral("Basic"));
 
     DaemonClient daemon;
@@ -32,7 +32,7 @@ int main(int argc, char **argv)
     engine.rootContext()->setContextProperty(QStringLiteral("keySpec"), &keySpec);
 
     QVariantMap appInfo;
-    appInfo.insert(QStringLiteral("version"), QStringLiteral("1.16.12"));
+    appInfo.insert(QStringLiteral("version"), QStringLiteral("1.16.13"));
     appInfo.insert(QStringLiteral("qtVersion"), QString::fromLatin1(qVersion()));
     appInfo.insert(QStringLiteral("protocolVersion"), 4);
     appInfo.insert(QStringLiteral("sourceDataDir"), QStringLiteral(CYIME_SOURCE_DATA_DIR));

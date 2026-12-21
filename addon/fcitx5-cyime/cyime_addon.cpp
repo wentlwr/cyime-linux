@@ -697,6 +697,7 @@ private:
         cyime::Snapshot snapshot;
         bool hasPanel = false;
         bool shiftTapPending = false;
+        bool backspaceHoldConsumed = false;
         fcitx::KeySym shiftTapSym = FcitxKey_None;
     };
 
@@ -728,7 +729,7 @@ private:
     void pruneStates();
     void updatePanel(fcitx::InputContext *ic, IcState &st, const cyime::Snapshot &snap);
     void clearPanel(fcitx::InputContext *ic, IcState &st);
-    void applyReply(fcitx::InputContext *ic, IcState &st, const cyime::Reply &reply, fcitx::KeyEvent *event,
+    bool applyReply(fcitx::InputContext *ic, IcState &st, const cyime::Reply &reply, fcitx::KeyEvent *event,
                     const cyime::KeyInput *sourceKey);
     void showInfo(fcitx::InputContext *ic, const std::string &text);
     bool showDictationUi(bool visible, const std::string &partial);
@@ -1376,11 +1377,11 @@ void CyimeIme::clearPanel(fcitx::InputContext *ic, IcState &st) {
     ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
 }
 
-void CyimeIme::applyReply(fcitx::InputContext *ic, IcState &st, const cyime::Reply &reply, fcitx::KeyEvent *event,
+bool CyimeIme::applyReply(fcitx::InputContext *ic, IcState &st, const cyime::Reply &reply, fcitx::KeyEvent *event,
                           const cyime::KeyInput *sourceKey) {
     (void)sourceKey;
     if (!reply.ok) {
-        return;
+        return false;
     }
     const cyime::Snapshot &snap = reply.snapshot;
     const bool composingBefore = st.snapshot.composing;
@@ -1442,6 +1443,7 @@ void CyimeIme::applyReply(fcitx::InputContext *ic, IcState &st, const cyime::Rep
     if (consumed && event) {
         event->filterAndAccept();
     }
+    return consumed;
 }
 
 void CyimeIme::selectCandidateGlobal(fcitx::InputContext *ic, int index) {
@@ -1486,6 +1488,7 @@ void CyimeIme::deactivate(const fcitx::InputMethodEntry &, fcitx::InputContextEv
         st->snapshot = cyime::Snapshot{};
         st->shiftTapPending = false;
         st->shiftTapSym = FcitxKey_None;
+        st->backspaceHoldConsumed = false;
     }
 }
 
@@ -1507,6 +1510,7 @@ void CyimeIme::reset(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &
     st->snapshot = reply.ok ? reply.snapshot : cyime::Snapshot{};
     st->shiftTapPending = false;
     st->shiftTapSym = FcitxKey_None;
+    st->backspaceHoldConsumed = false;
 }
 
 bool CyimeIme::matchesTrigger(const fcitx::KeyEvent &event) const {
@@ -2153,6 +2157,11 @@ void CyimeIme::keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent &event)
     }
     if (release) {
         triggerKeyDown_ = false;
+        if (sym == FcitxKey_BackSpace) {
+            if (IcState *st = findState(ic)) {
+                st->backspaceHoldConsumed = false;
+            }
+        }
         if (keyDownSeen_ && lastDownKey_ == event.rawKey()) {
             keyDownSeen_ = false;
         }
@@ -2169,8 +2178,8 @@ void CyimeIme::keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent &event)
         return;
     }
 
-    bool isRepeat = false;
-    if (keyDownSeen_ && lastDownKey_ == event.rawKey() && event.time() > lastDownTime_ &&
+    bool isRepeat = event.rawKey().states().test(fcitx::KeyState::Repeat);
+    if (!isRepeat && keyDownSeen_ && lastDownKey_ == event.rawKey() && event.time() > lastDownTime_ &&
         event.time() - lastDownTime_ <= 80) {
         isRepeat = true;
     }
@@ -2184,7 +2193,16 @@ void CyimeIme::keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent &event)
         return;
     }
     cyime::Reply reply = st->engine->key(ki);
-    applyReply(ic, *st, reply, &event, &ki);
+    const bool consumed = applyReply(ic, *st, reply, &event, &ki);
+    if (sym == FcitxKey_BackSpace) {
+        if (consumed) {
+            st->backspaceHoldConsumed = true;
+        } else if (st->backspaceHoldConsumed) {
+            event.filterAndAccept();
+        }
+    } else {
+        st->backspaceHoldConsumed = false;
+    }
 }
 
 class CyimeAddonFactory final : public fcitx::AddonFactory {

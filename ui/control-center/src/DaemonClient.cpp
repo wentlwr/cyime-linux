@@ -32,7 +32,7 @@ namespace {
 
 constexpr int kProtocolVersion = 4;
 constexpr int kMaxFrameBytes = 32 * 1024 * 1024;
-const char kVersion[] = "1.16.12";
+const char kVersion[] = "1.16.13";
 
 QStringList variantToStringList(const QVariantList &args)
 {

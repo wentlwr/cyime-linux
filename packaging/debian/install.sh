@@ -11,7 +11,7 @@
 #   CYIME_BUILD_DIR  构建产物目录（默认 target/release）
 set -euo pipefail
 
-VERSION="1.16.12"
+VERSION="1.16.13"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 

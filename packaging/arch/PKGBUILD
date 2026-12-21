@@ -1,9 +1,9 @@
 # Maintainer: CyIME Linux Port <cyime@localhost>
 # 本地构建：先在仓库根生成源码包：
-#   git archive --format=tar.gz --prefix=cyime-1.16.12/ -o cyime-1.16.12.tar.gz HEAD
-#   cp cyime-1.16.12.tar.gz packaging/arch/ && cd packaging/arch && makepkg -si
+#   git archive --format=tar.gz --prefix=cyime-1.16.13/ -o cyime-1.16.13.tar.gz HEAD
+#   cp cyime-1.16.13.tar.gz packaging/arch/ && cd packaging/arch && makepkg -si
 pkgname=cyime
-pkgver=1.16.12
+pkgver=1.16.13
 pkgrel=1
 pkgdesc="CyIME 输入法（Fcitx5 + Qt6/QML + Rust core）"
 arch=('x86_64' 'aarch64')

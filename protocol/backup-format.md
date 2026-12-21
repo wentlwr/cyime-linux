@@ -99,7 +99,7 @@ Android v2 的 manifest 没有 `files` 列表与 `scope/cyime_version` 等字段
   "kind": "cyime-portable",
   "schema": 1,
   "source": "cyime-linux",
-  "cyime_version": "1.16.12",
+  "cyime_version": "1.16.13",
   "created_at": "2026-12-18T00:00:00+00:00",
   "settings":   { "format": "cyime-linux-settings-v1", "toml": "…" },
   "speech_tuning": { "hotwords": ["…"] },

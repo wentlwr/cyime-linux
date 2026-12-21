@@ -114,3 +114,22 @@ pub(crate) fn event_char(ev: &KeyEvent) -> Option<char> {
         },
     }
 }
+
+pub(crate) fn keypad_digit_char(ev: &KeyEvent) -> Option<char> {
+    match ev.code {
+        KeyCode::Named(n) => match n {
+            NamedKey::KP0 => Some('0'),
+            NamedKey::KP1 => Some('1'),
+            NamedKey::KP2 => Some('2'),
+            NamedKey::KP3 => Some('3'),
+            NamedKey::KP4 => Some('4'),
+            NamedKey::KP5 => Some('5'),
+            NamedKey::KP6 => Some('6'),
+            NamedKey::KP7 => Some('7'),
+            NamedKey::KP8 => Some('8'),
+            NamedKey::KP9 => Some('9'),
+            _ => None,
+        },
+        _ => None,
+    }
+}

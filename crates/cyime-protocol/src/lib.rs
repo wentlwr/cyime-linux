@@ -22,7 +22,7 @@ pub use speech::*;
 /// Wire protocol version for IPC/control interfaces. Bump on breaking changes.
 pub const PROTOCOL_VERSION: u32 = 4;
 /// Mirrors the Android baseline `versionName`.
-pub const CYIME_VERSION: &str = "1.16.12";
+pub const CYIME_VERSION: &str = "1.16.13";
 pub const CYIME_ID: &str = "com.cyletix.cyime";
 
 /// Schemas that are allowed to trigger shared sentence rescoring (`t9_rerank` + `t9_ngram`).

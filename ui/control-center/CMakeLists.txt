@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(cyime-control-center VERSION 1.16.12 LANGUAGES CXX)
+project(cyime-control-center VERSION 1.16.13 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

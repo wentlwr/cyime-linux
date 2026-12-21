@@ -94,6 +94,12 @@ private:
     void onCandidateClicked(int pageIndex);
     void onPageRequested(bool next);
     void onExpandClicked();
+    void onSymbolRequested();
+    void onSymbolChosen(const QString &text);
+    void onSymbolClosed();
+    void ensureSymbolData();
+    void positionSymbol();
+    void hideSymbolPanelInternal();
     void onExtendedCandidateClicked(int globalIndex);
     void onExtendedClosed();
 
@@ -115,9 +121,11 @@ private:
     std::unique_ptr<QQuickView> barView_;
     std::unique_ptr<QQuickView> extendedView_;
     std::unique_ptr<QQuickView> dictationView_;
+    std::unique_ptr<QQuickView> symbolView_;
     QQuickItem *barRoot_ = nullptr;
     QQuickItem *extendedRoot_ = nullptr;
     QQuickItem *dictationRoot_ = nullptr;
+    QQuickItem *symbolRoot_ = nullptr;
 
     fcitx::TrackableObjectReference<fcitx::InputContext> tracked_;
     std::vector<
@@ -136,6 +144,9 @@ private:
 
     bool extendedActive_ = false;
     bool dictationActive_ = false;
+    bool symbolPanelActive_ = false;
+    bool symbolDataLoaded_ = false;
+    QVariantList symbolGroups_;
     bool suspended_ = false;
     bool warnedNoQt_ = false;
     bool qtPumping_ = false;
