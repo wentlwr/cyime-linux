@@ -99,3 +99,62 @@ fn keypad_period_is_not_converted_to_chinese_period() {
         ""
     );
 }
+
+#[test]
+fn keypad_minus_stays_in_literal_input_like_main_minus() {
+    let mut engine = Engine::with_builtin_dicts(flypy());
+    for c in "sw".chars() {
+        engine.command(UiCommand::Key(KeyEvent::press(KeyCode::Char(c))));
+    }
+    assert!(engine.snapshot().candidates.is_empty());
+    let reply = engine.command(UiCommand::Key(KeyEvent::press(KeyCode::Named(
+        NamedKey::KPMinus,
+    ))));
+    assert!(reply.effects.is_empty(), "{reply:?}");
+    assert_eq!(reply.snapshot.input_code, "sw-");
+    assert_eq!(reply.snapshot.preedit.text, "sw-");
+    assert!(reply.snapshot.composing);
+
+    for c in "ord".chars() {
+        let reply = engine.command(UiCommand::Key(KeyEvent::press(KeyCode::Char(c))));
+        assert!(reply.effects.is_empty(), "{reply:?}");
+    }
+    assert_eq!(engine.snapshot().input_code, "sw-ord");
+    let reply = engine.command(UiCommand::Key(KeyEvent::press(KeyCode::Named(
+        NamedKey::Space,
+    ))));
+    assert_eq!(
+        reply.effects,
+        vec![EngineEffect::Commit {
+            text: "sw-ord".into(),
+            source: cyime_protocol::CommitSource::RawInput,
+        }]
+    );
+}
+
+#[test]
+fn keypad_minus_and_plus_match_main_keys() {
+    for (keypad, main) in [
+        (NamedKey::KPMinus, NamedKey::Minus),
+        (NamedKey::KPPlus, NamedKey::Plus),
+    ] {
+        let mut keypad_engine = Engine::with_builtin_dicts(flypy());
+        let mut main_engine = Engine::with_builtin_dicts(flypy());
+        for engine in [&mut keypad_engine, &mut main_engine] {
+            for c in "nihao".chars() {
+                engine.command(UiCommand::Key(KeyEvent::press(KeyCode::Char(c))));
+            }
+        }
+        let keypad_reply =
+            keypad_engine.command(UiCommand::Key(KeyEvent::press(KeyCode::Named(keypad))));
+        let main_reply = main_engine.command(UiCommand::Key(KeyEvent::press(KeyCode::Named(main))));
+        assert_eq!(keypad_reply.effects, main_reply.effects, "{keypad:?}");
+        assert_eq!(keypad_reply.snapshot.input_code, main_reply.snapshot.input_code);
+        assert_eq!(keypad_reply.snapshot.page, main_reply.snapshot.page, "{keypad:?}");
+        assert_eq!(
+            keypad_reply.snapshot.candidates,
+            main_reply.snapshot.candidates,
+            "{keypad:?}"
+        );
+    }
+}

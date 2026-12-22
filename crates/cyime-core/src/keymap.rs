@@ -42,16 +42,30 @@ fn strip_lock(m: Modifiers) -> Modifiers {
     Modifiers(m.0 & !Modifiers::LOCK.0)
 }
 
+fn keypad_equivalent(code: KeyCode) -> Option<KeyCode> {
+    match code {
+        KeyCode::Named(NamedKey::KPMinus) => Some(KeyCode::Named(NamedKey::Minus)),
+        KeyCode::Named(NamedKey::KPPlus) => Some(KeyCode::Named(NamedKey::Plus)),
+        _ => None,
+    }
+}
+
+fn binding_matches_code(binding: KeyCode, code: KeyCode) -> bool {
+    binding == code || Some(binding) == keypad_equivalent(code)
+}
+
 pub(crate) fn bindings_match(bindings: &[Binding], ev: &KeyEvent) -> bool {
     let mods = strip_lock(ev.mods);
-    bindings.iter().any(|(m, c)| *c == ev.code && strip_lock(*m) == mods)
+    bindings
+        .iter()
+        .any(|(m, c)| binding_matches_code(*c, ev.code) && strip_lock(*m) == mods)
 }
 
 pub(crate) fn binding_index(bindings: &[Binding], ev: &KeyEvent) -> Option<usize> {
     let mods = strip_lock(ev.mods);
     bindings
         .iter()
-        .position(|(m, c)| *c == ev.code && strip_lock(*m) == mods)
+        .position(|(m, c)| binding_matches_code(*c, ev.code) && strip_lock(*m) == mods)
 }
 
 pub(crate) fn is_shift_only(ev: &KeyEvent) -> bool {
@@ -104,8 +118,8 @@ pub(crate) fn event_char(ev: &KeyEvent) -> Option<char> {
             NamedKey::Semicolon => Some(';'),
             NamedKey::Apostrophe => Some('\''),
             NamedKey::Grave => Some('`'),
-            NamedKey::Minus => Some('-'),
-            NamedKey::Plus => Some('+'),
+            NamedKey::Minus | NamedKey::KPMinus => Some('-'),
+            NamedKey::Plus | NamedKey::KPPlus => Some('+'),
             NamedKey::Equal => Some('='),
             NamedKey::BracketLeft => Some('['),
             NamedKey::BracketRight => Some(']'),
