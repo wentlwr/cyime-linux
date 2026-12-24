@@ -8,7 +8,7 @@ CyIME 的 Fcitx5 桌面输入法插件（`InputMethodEngineV2`），把 Rust 引
 | --- | --- |
 | `cyime_addon.cpp` | `CyimeIme : fcitx::InputMethodEngineV2`：输入法注册、按键映射、preedit/候选面板、回复效果处理、语音触发键状态机、异步 worker 事件回收。 |
 | `cyime_engine.hpp/.cpp` | `cyime::Engine` RAII 封装：`cyime_engine_new/free`、命令/按键/snapshot 调用、json-c 解析成 `Snapshot`/`Reply`/`Effect`。 |
-| `cyime_engine_ffi.h` | 与 `crates/cyime-core/include/cyime_engine_ffi.h` 一致的 C ABI 声明。 |
+| `cyime_engine_ffi.h` | 与 `crates/cyime-core/src/ffi.rs` 导出的 C ABI 对应的声明。 |
 | `cyime_ipc.hpp/.cpp` | 守护进程 Unix socket 客户端：4 字节大端长度 + JSON 帧、Hello/Welcome 握手、`get_config`/`dictation_*` 请求、连接退避。 |
 | `cyime.conf` | Fcitx5 addon 描述（`Type=SharedLibrary`、`Library=libcyime`、`Category=InputMethod`、`Version=5.1.25`）。 |
 
@@ -69,8 +69,9 @@ cmake --install addon/fcitx5-cyime/build --prefix ~/.local   # 或 --prefix /usr
 
 - 配置来自 `get_config` 的 `keymap.voice_trigger`（字符串，如 `"ctrl+alt+v"`、`"Ctrl+Space"`、单字符或 `plus`）与 `keymap.voice_trigger_mode`（`"hold"` 默认 / `"toggle"`）；若 `keys.set.voice_trigger` 存在则取首项覆盖，`keys.clear` 包含 `voice_trigger` 时清空。解析支持修饰键 `shift`、`ctrl`/`control`、`alt`/`mod1`、`super`/`meta`/`mod4`/`win`/`cmd`、`lock`/`capslock`/`caps_lock` 与末段按键名/单字符（Shift 修饰的字母按大写 keysym 匹配）。配置为空或无法解析时跳过全部语音逻辑。
 - **hold 模式**：
-  - 触发键按下立即透传给应用，不消费按键事件；插件只记录 IC UUID 并启动 1000ms 定时器。前一秒内该键及其组合键保持正常功能（例如选 Control 作为触发键时 Ctrl+C 仍可复制）。
-  - 达到 1000ms 且目标 IC 仍聚焦：开始听写，在后台 worker 线程连接守护进程并 `dictation_start`，随后每 30ms 轮询 `dictation_poll`；`partial` 文本通过输入法信息气泡预览，收到 `final` 且目标 IC 仍聚焦时 `commitString(text)`；收到 `error` 或最终失败则在面板显示错误。达到阈值后触发键的自动重复不再透传。
+  - 触发键按下立即透传给应用，不消费按键事件；插件只记录 IC UUID 并启动 850ms 定时器。阈值内（850ms 内）该键及其组合键保持正常功能（例如选 Control 作为触发键时 Ctrl+C 仍可复制）。
+  - 达到 850ms 时先检查当前仍被按住的键：除触发键本身以及触发键配置中要求的修饰键外，如果还有其他键同时按住，说明这是其他应用的快捷键组合，本次不启动听写，直接放弃这次按住；触发键松开后再次按下才会重新判断。
+  - 如果没有其他键按住且目标 IC 仍聚焦：开始听写，在后台 worker 线程连接守护进程并 `dictation_start`，随后每 30ms 轮询 `dictation_poll`；`partial` 文本通过输入法信息气泡预览，收到 `final` 且目标 IC 仍聚焦时 `commitString(text)`；收到 `error` 或最终失败则在面板显示错误。开始听写后触发键的自动重复不再透传。
   - 未达阈值即松开（短按）：只取消定时器；按下与松开事件此前已正常送达应用，无需回放。
   - 达到阈值后松开：松开事件仍透传给应用（避免修饰键卡住），同时发送 `dictation_stop` 并等待最终结果。再次按下会取消前一次听写。
 - **toggle 模式**：按一次开始听写，再按一次请求停止；按 Esc 或 `reset`/`deactivate`/失焦时 `dictation_cancel` 并丢弃后续结果。

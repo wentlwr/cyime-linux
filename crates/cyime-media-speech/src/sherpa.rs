@@ -600,6 +600,7 @@ mod imp {
     }
 
     const PARTIAL_INTERVAL_SAMPLES: usize = 48_000;
+    const PARTIAL_WINDOW_SAMPLES: usize = 16_000 * 8;
 
     // The vinput transducer encoder aborts the whole process in onnxruntime (Reshape in
     // layers.0.self_attn_weights) once a single decode sees more than ~40 s of audio.
@@ -925,7 +926,8 @@ mod imp {
                 return None;
             }
             session.last_partial_samples = count;
-            let text = Self::decode_samples(recognizer, &session.samples).ok()?;
+            let window_start = count.saturating_sub(PARTIAL_WINDOW_SAMPLES);
+            let text = Self::decode_samples(recognizer, &session.samples[window_start..]).ok()?;
             let mut preview = session.committed.clone();
             append_transcript(&mut preview, &text);
             if preview.is_empty() || is_punctuation_only(&preview) {

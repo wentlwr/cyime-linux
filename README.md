@@ -81,7 +81,7 @@ cyime-linux/
 ├── Cargo.toml / Cargo.lock / rust-toolchain.toml   工作区（10 crate，Rust 1.83）
 ├── crates/
 │   ├── cyime-protocol/      协议 DTO、XdgPaths、UiCommand、IPC 帧
-│   ├── cyime-core/          Engine 状态机 + BuiltinBackend（resources/*.tsv）、aux/sentence/keymap/punctuation/stats/symbols、ffi
+│   ├── cyime-core/          Engine 状态机 + BuiltinBackend（resources/*.tsv）、aux/sentence/keymap/punctuation/stats、ffi
 │   ├── cyime-rime-sys/      可选 librime 后端与便携 C++（native/cyime-native）FFI、NativeRescorer
 │   ├── cyime-config/        TOML 配置读写、迁移、patch、SettingsCatalog
 │   ├── cyime-ipc/           控制 socket 服务端/客户端、握手、限流
@@ -96,7 +96,7 @@ cyime-linux/
 ├── ui/
 │   ├── qml/                 候选栏/扩展/听写浮层/主题 QML 组件
 │   └── control-center/      Qt6/QML 控制中心应用（CMake）
-├── native/                  cyime-native（C++20 便携内核）、librime 及其插件源码快照、patches
+├── native/                  cyime-native（C++20 便携内核）
 ├── data/
 │   ├── models/              桌面模型目录（catalog.json 与内置 speech-vinput-xasr 模型）
 │   └── themes/              aurora/paper/midnight 主题 JSON
@@ -114,7 +114,7 @@ cyime-linux/
 | Fcitx5                       | 5.1+（`fcitx5`、`libfcitx5core7`/开发包、`fcitx5-modules`，候选前端可选 `fcitx5-frontend-*`）                   |
 | Qt6                          | 6.5+（Core/Gui/Qml/Quick/QuickControls2；QML 候选组件只用 `QtQuick`）                                           |
 | CMake + Ninja + C++20 编译器 | 构建 addon / control-center / native                                                                            |
-| librime（可选）              | `librime`（feature `librime`，`CYIME_LIBRIME_DIR`）；`native/` 含源码快照可自建                                 |
+| librime（可选）              | `librime`（feature `librime`，`CYIME_LIBRIME_DIR`）；可用 `scripts/build-librime.sh` 拉取固定版本源码自建 |
 | sherpa-onnx（可选）          | feature `sherpa`，`CYIME_SHERPA_LIB_DIR` 指向 `libsherpa-onnx-c-api`                                            |
 | Python 3                     | 仅用于 `scripts/gen-symbol-data.py`（从相邻 Android 工程重新生成 `symbols.tsv`） |
 
@@ -183,7 +183,7 @@ cyime-control-center
 | 状态/日志/诊断 | `$XDG_STATE_HOME/cyime/`：`logs/`、`rime/`、`diagnostics/`、`portable-legacy.json`                                                                                               |
 | 缓存           | `$XDG_CACHE_HOME/cyime/`（模型下载）                                                                                                                                             |
 | 运行时         | `$XDG_RUNTIME_DIR/cyime/control.sock`（目录 0700，socket 0600）；无 `XDG_RUNTIME_DIR` 时回退 `$XDG_STATE_HOME/cyime/run`；`CYIME_HOME` 时为 `$CYIME_HOME/run/cyime/control.sock` |
-| 系统只读       | `/usr/share/cyime`（可用 `CYIME_SYSTEM_DATA_DIR` 覆盖）：themes、models、rime-system                                                                                             |
+| 系统只读       | `/usr/share/cyime`（可用 `CYIME_SYSTEM_DATA_DIR` 覆盖）：themes、models                                                                                             |
 | 权限           | 目录 0700，私有文件 0600；配置写入为原子写（临时文件 + fsync + rename）；损坏配置重命名为 `config.toml.corrupt-<ts>`                                                             |
 
 ## 平台特性与已知限制

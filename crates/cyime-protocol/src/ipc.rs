@@ -94,27 +94,42 @@ pub fn write_frame<W: Write, T: Serialize>(w: &mut W, msg: &T) -> Result<(), Fra
     Ok(())
 }
 
-/// Returns `Ok(None)` on a clean EOF before any byte of the length prefix.
-pub fn read_frame<R: Read, T: DeserializeOwned>(r: &mut R) -> Result<Option<T>, FrameError> {
+/// Reads one raw frame payload, enforcing `max_bytes`. Returns `Ok(None)` on a clean EOF before
+/// any byte of the length prefix.
+pub fn read_raw_frame<R: Read>(
+    r: &mut R,
+    max_bytes: usize,
+) -> Result<Option<Vec<u8>>, FrameError> {
     let mut len_buf = [0u8; 4];
-    match r.read_exact(&mut len_buf) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(e) => return Err(FrameError::Io(e)),
+    let mut filled = 0;
+    while filled < len_buf.len() {
+        match r.read(&mut len_buf[filled..]) {
+            Ok(0) if filled == 0 => return Ok(None),
+            Ok(0) => {
+                return Err(FrameError::Io(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "truncated frame length",
+                )))
+            }
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(FrameError::Io(e)),
+        }
     }
     let len = u32::from_be_bytes(len_buf) as usize;
-    if len > MAX_FRAME_BYTES {
+    if len > max_bytes {
         return Err(FrameError::TooLarge(len));
     }
-    let mut buf = Vec::new();
-    let mut limited = (&mut *r).take(len as u64);
-    limited.read_to_end(&mut buf)?;
-    if buf.len() != len {
-        return Err(FrameError::Io(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            "truncated frame payload",
-        )));
-    }
+    let mut buf = vec![0u8; len];
+    r.read_exact(&mut buf)?;
+    Ok(Some(buf))
+}
+
+/// Returns `Ok(None)` on a clean EOF before any byte of the length prefix.
+pub fn read_frame<R: Read, T: DeserializeOwned>(r: &mut R) -> Result<Option<T>, FrameError> {
+    let Some(buf) = read_raw_frame(r, MAX_FRAME_BYTES)? else {
+        return Ok(None);
+    };
     Ok(Some(serde_json::from_slice(&buf)?))
 }
 

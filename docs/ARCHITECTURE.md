@@ -250,12 +250,16 @@ pub enum ConflictMode { Merge, Replace, SettingsOnly }
 * `SpeechWorker` implementing the `SpeechRequest`/`SpeechEvent` protocol (protocol::speech).
 * `AsrBackend` trait, `FixtureBackend` (deterministic), `SherpaBackend` (feature `sherpa`,
   links `libsherpa-onnx-c-api` when `CYIME_SHERPA_LIB_DIR` set, otherwise compile-time error).
-* `HoldToTalk` pure state machine: `HoldConfig { threshold_ms: 1000, final_timeout_ms: 3000 }`,
+* `HoldToTalk` pure state machine: `HoldConfig { threshold_ms: 850, final_timeout_ms: 3000 }`,
   events in (key down/up with code+timestamp, cancel, focus changed, final received, timeout) →
   actions out (StartSession { context_id, revision }, Stop, Cancel, PassthroughKey, Commit, ...).
   Key events pass through immediately while pending so the trigger key keeps its normal
-  function during the first second (e.g. Ctrl in Ctrl+C); key repeat is ignored after the
-  threshold fires; short press leaves the already-forwarded key untouched; focus loss cancels
+  function during the first 850ms (e.g. Ctrl in Ctrl+C); at the threshold, a hold is abandoned
+  without starting a session if any key other than the trigger (and the trigger's configured
+  modifier keys) is still pressed, so another application's shortcut is not mistaken for
+  dictation; after rejection the held trigger's repeats pass through and its release is still
+  forwarded; key repeat is ignored once the session starts; short press leaves the
+  already-forwarded key untouched; focus loss cancels
   (never commit to new focus); stale revision/context final dropped.
 * Audio: WAV decode via `hound` (`audio.rs`), microphone via external recorder command (pipewire
   `pw-record`/pulse `parec`, configurable) streaming PCM; `transcribe` module: split segments,

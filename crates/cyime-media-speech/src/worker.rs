@@ -1,6 +1,6 @@
 //! Speech request/event state machine and the worker main loop.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::time::Instant;
 
@@ -18,6 +18,8 @@ use crate::vad::{rms_normalized, StreamingVad, VadConfig};
 pub struct WorkerConfig {
     pub vad: VadConfig,
 }
+
+const MAX_TRACKED_IDS: usize = 4096;
 
 struct ActiveSession {
     session_id: u64,
@@ -37,6 +39,7 @@ pub struct SpeechWorker<B: AsrBackend> {
     model_config: Option<SpeechModelConfig>,
     active: Option<ActiveSession>,
     used_ids: HashSet<u64>,
+    used_order: VecDeque<u64>,
     shutting_down: bool,
 }
 
@@ -53,6 +56,7 @@ impl<B: AsrBackend> SpeechWorker<B> {
             model_config: None,
             active: None,
             used_ids: HashSet::new(),
+            used_order: VecDeque::new(),
             shutting_down: false,
         }
     }
@@ -260,6 +264,12 @@ impl<B: AsrBackend> SpeechWorker<B> {
         };
         let max_samples = ((AUDIO_SAMPLE_RATE as u64 * max_ms) / 1000).max(1);
         self.used_ids.insert(session_id);
+        self.used_order.push_back(session_id);
+        while self.used_order.len() > MAX_TRACKED_IDS {
+            if let Some(old) = self.used_order.pop_front() {
+                self.used_ids.remove(&old);
+            }
+        }
         self.active = Some(ActiveSession {
             session_id,
             mode,

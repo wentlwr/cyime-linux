@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-/// Token bucket settings per connection. Requests are units of one token.
+/// Shared token bucket settings. Requests are units of one token.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RateLimitConfig {
     pub rate_per_sec: f64,
@@ -19,11 +19,20 @@ impl RateLimitConfig {
     }
 
     pub(crate) fn validate(&self) -> Result<(), String> {
-        if !self.rate_per_sec.is_finite() || self.rate_per_sec <= 0.0 {
-            return Err("rate_per_sec must be a positive finite number".into());
+        const MIN_RATE: f64 = 1e-3;
+        const MAX_RATE: f64 = 1e9;
+        const MAX_BURST: f64 = 1e9;
+        if !self.rate_per_sec.is_finite()
+            || !(MIN_RATE..=MAX_RATE).contains(&self.rate_per_sec)
+        {
+            return Err(format!(
+                "rate_per_sec must be a finite number within {MIN_RATE}..={MAX_RATE}"
+            ));
         }
-        if !self.burst.is_finite() || self.burst < 1.0 {
-            return Err("burst must be a finite number >= 1".into());
+        if !self.burst.is_finite() || !(1.0..=MAX_BURST).contains(&self.burst) {
+            return Err(format!(
+                "burst must be a finite number within 1..={MAX_BURST}"
+            ));
         }
         Ok(())
     }
@@ -74,6 +83,8 @@ impl TokenBucket {
 
     pub(crate) fn retry_after(&self) -> Duration {
         let missing = (1.0 - self.tokens).max(0.0);
-        Duration::from_secs_f64(missing / self.rate_per_sec)
+        Duration::try_from_secs_f64(missing / self.rate_per_sec)
+            .unwrap_or(Duration::from_secs(3600))
     }
 }
+

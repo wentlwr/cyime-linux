@@ -45,7 +45,7 @@ cmake --build ui/control-center/build
 | 通用 GeneralPage | 输入方案切换、外观主题、语言（简体/繁体）、全角/半角标点（`punctuation.mode`）、Emoji（符号输入包含表情）、ASCII 直通、恢复内置默认 | 控制面 `get_schemas` / `set_schema`；草稿经 `set_config` 应用 |
 | 外观 AppearancePage | 主题卡片预览（候选条样式按主题 colors/radius/metrics/fonts 渲染），预览/设为候选窗口主题 | `ThemeBridge`（本地 JSON） |
 | 快捷键 KeymapPage | 主要快捷键展示；按键捕获（点击后按键）；语音按住说话键与模式（hold/toggle）、翻页、候选选择、清除候选、语句编辑切换、直通键等 | `Config.keymap`（`get`/`set` 草稿，`apply` 整份 `set_config`） |
-| 语音 SpeechPage | `Config.speech` 各字段（引擎、语言、模型目录、采样率、声道、最长时长、VAD、标点、partial、trigger）；按住阈值/热词存储说明（只读说明）；模型安装状态 | 配置草稿 + `cyime --json models list`（同步） |
+| 语音 SpeechPage | `Config.speech` 各字段（引擎、语言、模型目录、采样率、声道、最长时长、VAD、标点、partial、trigger）；按住阈值/热词存储说明（只读说明）；模型安装状态 | 配置草稿 + `cyime --json models list`（线程池异步） |
 | 模型 ModelsPage | 模型列表与安装/校验/卸载/回滚，异步显示 CLI 输出 | `cyime --json models list|install|verify|uninstall|rollback`（`runCliAsync`） |
 | 备份 BackupPage | 创建 portable(JSON)/full(ZIP)（可带 scope）、校验、恢复（merge/replace/settings-only，可 dry-run） | CLI `backup create|verify|restore` |
 | 诊断 DiagnosticsPage | 连接状态、模式、socket、版本、错误、各 XDG 路径、`get_stats`（回退 CLI `stats`）、`cyime --json diagnose` 输出、`ping` | 控制面 + CLI |
@@ -59,7 +59,6 @@ cmake --build ui/control-center/build
 ui/control-center/
 ├── CMakeLists.txt               # Qt6 构建 + qt_add_qml_module 嵌入 QML
 ├── qtquickcontrols2.conf        # Controls Style=Basic
-├── cyime-control-center.desktop
 ├── src/
 │   ├── main.cpp                 # 应用入口、上下文属性
 │   ├── DaemonClient.{h,cpp}     # Unix 套接字控制面客户端 + CLI 回退
@@ -113,7 +112,7 @@ ui/control-center/
 
 - `punctuation.mode` 取值：`follow_mode`（跟随方案）/ `full_width` / `ascii`。
 - `speech.*`（SpeechConfig）：`enabled`、`model_dir`、`language`、`sample_rate`、`channels`、`max_seconds`、`vad`、`punctuation`、`partial_results`、`trigger`、`engine`。
-- 按住说话阈值（`hold_threshold_ms` 默认 1000 ms）、`final_timeout_ms`（3000 ms）、`toggle_mode`、`hotwords.json` 存于 `XdgPaths::speech_tuning_dir()`（`$DATA_DIR/speech_tuning/config.json` 与 `hotwords.json`，由 `cyime-media-speech` 的 speech_tuning 模块直接读写），**不在** Config 内，控制面也无对应请求；SpeechPage 仅作展示说明。
+- 按住说话阈值（`hold_threshold_ms` 默认 850 ms）、`final_timeout_ms`（3000 ms）、`toggle_mode`、`hotwords.json` 存于 `XdgPaths::speech_tuning_dir()`（`$DATA_DIR/speech_tuning/config.json` 与 `hotwords.json`，由 `cyime-media-speech` 的 speech_tuning 模块直接读写），**不在** Config 内，控制面也无对应请求；SpeechPage 仅作展示说明。
 - `keymap.voice_trigger_mode`：`hold` / `toggle`。
 - 状态栏图标显示由 Fcitx5 面板 / 桌面托盘控制，Config 无对应字段，GeneralPage 中为说明文字。
 

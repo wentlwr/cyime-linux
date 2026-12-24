@@ -100,7 +100,11 @@ pub fn load_tail_rows(path: &Path) -> Vec<TailRow> {
     let Ok(bytes) = std::fs::read(path) else {
         return Vec::new();
     };
-    if &bytes[..8] != b"CYTAIL1\0" {
+    if bytes.len() < 8
+        || bytes.len() as u64 > K_MAX_TAIL_BYTES
+        || (bytes.len() - 8) % TAIL_ROW_BYTES != 0
+        || &bytes[..8] != b"CYTAIL1\0"
+    {
         return Vec::new();
     }
     let count = (bytes.len() - 8) / TAIL_ROW_BYTES;

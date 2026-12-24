@@ -2,6 +2,9 @@
 
 #include <json-c/json.h>
 
+#include <algorithm>
+#include <climits>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <utility>
@@ -63,10 +66,27 @@ int getInt(json_object *obj, const char *key, int def = 0) {
         return def;
     }
     if (json_object_is_type(v, json_type_int)) {
-        return static_cast<int>(json_object_get_int64(v));
+        const int64_t n = json_object_get_int64(v);
+        if (n > INT_MAX) {
+            return INT_MAX;
+        }
+        if (n < INT_MIN) {
+            return INT_MIN;
+        }
+        return static_cast<int>(n);
     }
     if (json_object_is_type(v, json_type_double)) {
-        return static_cast<int>(json_object_get_double(v));
+        const double d = json_object_get_double(v);
+        if (!std::isfinite(d)) {
+            return def;
+        }
+        if (d >= static_cast<double>(INT_MAX)) {
+            return INT_MAX;
+        }
+        if (d <= static_cast<double>(INT_MIN)) {
+            return INT_MIN;
+        }
+        return static_cast<int>(d);
     }
     return def;
 }
@@ -148,7 +168,7 @@ Snapshot parseSnapshot(json_object *snap) {
 
     if (json_object *page = getField(snap, "page")) {
         out.page.page = getInt(page, "page", 0);
-        out.page.page_size = getInt(page, "page_size", 5);
+        out.page.page_size = std::clamp(getInt(page, "page_size", 5), 1, 20);
         out.page.total = getInt(page, "total", 0);
         out.page.has_prev = getBool(page, "has_prev", false);
         out.page.has_next = getBool(page, "has_next", false);

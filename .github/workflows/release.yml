@@ -1,0 +1,128 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  arch-package:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    container:
+      image: archlinux:base-devel@sha256:754e5935939a70ad97ee24578ecab61bd0d04575d9d6ad0a4063bda57c825d36
+    steps:
+      - name: Install build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            clang \
+            cmake \
+            fakeroot \
+            fcitx5 \
+            git \
+            git-lfs \
+            github-cli \
+            hicolor-icon-theme \
+            json-c \
+            ninja \
+            pkgconf \
+            qt6-base \
+            qt6-declarative \
+            rustup \
+            shadow
+          useradd -m builder
+
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          lfs: true
+
+      - name: Resolve release version
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          version=$(awk '
+            /^\[workspace\.package\]$/ { in_pkg = 1; next }
+            /^\[/ { in_pkg = 0 }
+            in_pkg && /^version[[:space:]]*=/ {
+              line = $0
+              sub(/^version[[:space:]]*=[[:space:]]*"/, "", line)
+              sub(/".*$/, "", line)
+              print line
+              exit
+            }
+          ' Cargo.toml)
+          [ -n "$version" ] || { echo "cannot read workspace version" >&2; exit 1; }
+
+          max=0
+          while IFS= read -r tag; do
+            [ -n "$tag" ] || continue
+            if [[ "$tag" == "v${version}-"* ]]; then
+              n="${tag#v${version}-}"
+              if [[ "$n" =~ ^[0-9]+$ ]] && (( n > max )); then
+                max=$n
+              fi
+            fi
+          done < <(gh release list --repo "$GH_REPO" --limit 200 --json tagName --jq '.[].tagName')
+
+          pkgrel=$((max + RUN_NUMBER))
+          tag="v${version}-${pkgrel}"
+          if gh release view "$tag" --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo "release $tag already exists" >&2
+            exit 1
+          fi
+
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "pkgrel=$pkgrel" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Releasing CyIME ${version}-${pkgrel} (${tag})"
+
+      - name: Install Rust 1.83.0
+        run: |
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+          runuser -u builder -- env \
+            HOME=/home/builder \
+            RUSTUP_HOME=/home/builder/.rustup \
+            CARGO_HOME=/home/builder/.cargo \
+            PATH=/home/builder/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/bin \
+            bash -c 'rustup toolchain install 1.83.0 --profile minimal && rustup default 1.83.0 && rustc --version && cargo --version'
+
+      - name: Build Arch package
+        env:
+          CYIME_PKGREL: ${{ steps.meta.outputs.pkgrel }}
+          OUT_DIR: ${{ github.workspace }}/release
+        run: |
+          runuser -u builder -- env \
+            HOME=/home/builder \
+            RUSTUP_HOME=/home/builder/.rustup \
+            CARGO_HOME=/home/builder/.cargo \
+            PATH=/home/builder/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/bin \
+            CYIME_PKGREL="$CYIME_PKGREL" \
+            OUT_DIR="$OUT_DIR" \
+            ./scripts/release-arch.sh
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          PKGREL: ${{ steps.meta.outputs.pkgrel }}
+        run: |
+          gh release create "$TAG" \
+            "release/cyime-${VERSION}.tar.gz" \
+            "release/cyime-${VERSION}-${PKGREL}-$(uname -m).pkg.tar" \
+            release/SHA256SUMS \
+            --repo "$GH_REPO" \
+            --target "$GITHUB_SHA" \
+            --title "CyIME Linux ${VERSION}-${PKGREL}" \
+            --generate-notes

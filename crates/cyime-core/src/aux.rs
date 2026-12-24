@@ -1,5 +1,5 @@
 use cyime_protocol::{AuxKind, AuxState, Candidate, SchemaKind};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 const AUX_TSV: &str = include_str!("../resources/aux_flypy.tsv");
@@ -52,13 +52,12 @@ impl AuxTable {
         if filter.is_empty() {
             return candidates.to_vec();
         }
-        let mut out = Vec::new();
-        for c in candidates {
-            if self.candidate_matches(c, filter) && !out.iter().any(|x: &Candidate| x.text == c.text) {
-                out.push(c.clone());
-            }
-        }
-        out
+        let mut seen: HashSet<&str> = HashSet::new();
+        candidates
+            .iter()
+            .filter(|c| self.candidate_matches(c, filter) && seen.insert(c.text.as_str()))
+            .cloned()
+            .collect()
     }
 }
 

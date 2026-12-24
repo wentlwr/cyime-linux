@@ -14,9 +14,10 @@ use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 
 use crate::util::{
-    ensure_dir_700, is_userdb_lock, is_userdb_path, looks_like_android_prefs, merge_toml_texts,
-    now_millis, now_rfc3339, parse_toml_table, safe_archive_name, sha256_and_len, target_under,
-    toml_text_from_json, unwrap_toml, wrap_toml, write_file_600, SETTINGS_FORMAT,
+    ensure_dir_700, is_symlink, is_userdb_lock, is_userdb_path, looks_like_android_prefs,
+    merge_toml_texts, now_millis, now_rfc3339, parse_toml_table, safe_archive_name,
+    sha256_and_len, target_under, toml_text_from_json, unwrap_toml, wrap_toml, write_file_600,
+    write_file_600_from, SETTINGS_FORMAT,
 };
 use crate::{BackupError, ConflictMode};
 
@@ -221,11 +222,23 @@ fn add_dir_files(
     Ok(())
 }
 
-fn entry_bytes(entry: &EntrySource) -> Result<Vec<u8>, BackupError> {
-    match &entry.data {
-        EntryData::Bytes(b) => Ok(b.clone()),
-        EntryData::File(p) => Ok(fs::read(p)?),
+fn hash_file_stream(path: &Path) -> Result<(u64, String), BackupError> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut total: u64 = 0;
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n as u64);
+        if total > MAX_ENTRY_BYTES {
+            return Err(BackupError::TooLarge { actual: total, limit: MAX_ENTRY_BYTES });
+        }
+        hasher.update(&buf[..n]);
     }
+    Ok((total, format!("{:x}", hasher.finalize())))
 }
 
 /// Build and write the full backup archive. See the module docs in `lib.rs`.
@@ -286,8 +299,10 @@ pub fn create_full_backup(
     // Compute the per-file manifest list (all payload entries; manifest itself excluded).
     let mut files_meta: Vec<BackupFileEntry> = Vec::with_capacity(entries.len());
     for e in &entries {
-        let bytes = entry_bytes(e)?;
-        let (bytes_len, sha256) = sha256_and_len(&bytes);
+        let (bytes_len, sha256) = match &e.data {
+            EntryData::Bytes(bytes) => sha256_and_len(bytes),
+            EntryData::File(path) => hash_file_stream(path)?,
+        };
         files_meta.push(BackupFileEntry { path: e.arc.clone(), bytes: bytes_len, sha256 });
     }
     let manifest = FullManifest {
@@ -336,11 +351,12 @@ pub fn create_full_backup(
     }
     {
         let file = temp.as_file();
-        let _ = file.sync_all();
-        let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+        file.sync_all().map_err(BackupError::Io)?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(BackupError::Io)?;
     }
     let _archive_file = temp.persist(dest).map_err(|e| BackupError::Io(e.error))?;
-    let _ = fs::set_permissions(dest, fs::Permissions::from_mode(0o600));
+    fs::set_permissions(dest, fs::Permissions::from_mode(0o600)).map_err(BackupError::Io)?;
     let total_bytes = files_meta.iter().map(|f| f.bytes).sum();
     Ok(BackupReport {
         archive_path: dest.display().to_string(),
@@ -354,7 +370,11 @@ fn set_report(manifest_version: u32, checked_files: usize, problems: Vec<String>
     VerifyReport { ok: problems.is_empty(), manifest_version, checked_files, problems }
 }
 
-fn hash_zip_entry(zip: &mut zip::ZipArchive<File>, name: &str) -> Result<(u64, String), String> {
+fn hash_zip_entry(
+    zip: &mut zip::ZipArchive<File>,
+    name: &str,
+    total_hashed: &mut u64,
+) -> Result<(u64, String), String> {
     let mut entry = zip.by_name(name).map_err(|e| format!("cannot read entry: {e}"))?;
     let mut hasher = Sha256::new();
     let mut count: u64 = 0;
@@ -367,6 +387,10 @@ fn hash_zip_entry(zip: &mut zip::ZipArchive<File>, name: &str) -> Result<(u64, S
         count += n as u64;
         if count > MAX_ENTRY_BYTES {
             return Err(format!("entry expands beyond {MAX_ENTRY_BYTES} bytes"));
+        }
+        *total_hashed = total_hashed.saturating_add(n as u64);
+        if *total_hashed > MAX_UNCOMPRESSED {
+            return Err(format!("archive expands beyond {MAX_UNCOMPRESSED} bytes"));
         }
         hasher.update(&buf[..n]);
     }
@@ -474,6 +498,16 @@ pub fn verify_archive(archive: &Path) -> VerifyReport {
         problems.push(format!(
             "unsupported backup format version {manifest_version} (supported: 1..=2)"
         ));
+        return set_report(manifest_version, 0, problems);
+    }
+    if manifest.files.is_none() {
+        problems.push("manifest is missing the files checksum list; refusing unverified archive".into());
+        return set_report(manifest_version, 0, problems);
+    }
+    if !problems.is_empty() {
+        // Structural problems (size, ratio, duplicate/unsafe entries) abort before any
+        // entry is decompressed for hashing.
+        return set_report(manifest_version, 0, problems);
     }
 
     let mut checked_files = 0usize;
@@ -481,6 +515,10 @@ pub fn verify_archive(archive: &Path) -> VerifyReport {
         Some(listed) => {
             let mut listed_set: BTreeSet<String> = BTreeSet::new();
             for item in listed {
+                if item.path == MANIFEST_ENTRY {
+                    problems.push("manifest must not list itself".into());
+                    continue;
+                }
                 if !safe_archive_name(&item.path) {
                     problems.push(format!("manifest lists unsafe path '{}'", item.path));
                     continue;
@@ -493,9 +531,23 @@ pub fn verify_archive(archive: &Path) -> VerifyReport {
                     continue;
                 }
                 if unsafe_entries.contains(&item.path) {
+                    problems.push(format!("manifest lists unsafe archive entry '{}'", item.path));
+                }
+            }
+            for name in &entries {
+                if name == MANIFEST_ENTRY {
                     continue;
                 }
-                match hash_zip_entry(&mut zip, &item.path) {
+                if !listed_set.contains(name) {
+                    problems.push(format!("extra archive entry not listed in manifest: '{name}'"));
+                }
+            }
+            if !problems.is_empty() {
+                return set_report(manifest_version, 0, problems);
+            }
+            let mut total_hashed: u64 = 0;
+            for item in listed {
+                match hash_zip_entry(&mut zip, &item.path, &mut total_hashed) {
                     Ok((len, actual_sha)) => {
                         checked_files += 1;
                         if len != item.bytes {
@@ -514,17 +566,10 @@ pub fn verify_archive(archive: &Path) -> VerifyReport {
                     Err(e) => problems.push(format!("corrupt entry '{}': {e}", item.path)),
                 }
             }
-            for name in &entries {
-                if name == MANIFEST_ENTRY {
-                    continue;
-                }
-                if !listed_set.contains(name) {
-                    problems.push(format!("extra archive entry not listed in manifest: '{name}'"));
-                }
-            }
         }
         None => {
-            // Android BackupManager v2 manifests carry no checksum list: verify structure only.
+            // Only format 1 (Android BackupManager v2) may omit the checksum list; the
+            // archive structure was already validated above.
             checked_files = entries.len().saturating_sub(1);
         }
     }
@@ -627,13 +672,9 @@ struct ApplyOp {
 }
 
 enum ApplyKind {
-    Write(Vec<u8>),
+    WriteFile(PathBuf),
     SettingsMerge { incoming: String },
     SettingsReplace { incoming: String },
-}
-
-fn target_exists_symlink(target: &Path) -> bool {
-    fs::symlink_metadata(target).map(|m| m.file_type().is_symlink()).unwrap_or(false)
 }
 
 /// Restore a full backup archive. Nothing is written when `dry_run` is true. Before any
@@ -646,22 +687,48 @@ pub fn restore_full_backup(
     dry_run: bool,
     mode: ConflictMode,
 ) -> Result<RestoreReport, BackupError> {
-    if !archive.exists() {
-        return Err(BackupError::NotFound(archive.display().to_string()));
-    }
-    let verify = verify_archive(archive);
+    restore_full_backup_inner(paths, version, archive, dry_run, mode, true)
+}
+
+fn restore_full_backup_inner(
+    paths: &XdgPaths,
+    version: &str,
+    archive: &Path,
+    dry_run: bool,
+    mode: ConflictMode,
+    create_safety: bool,
+) -> Result<RestoreReport, BackupError> {
+    ensure_dir_700(&paths.state_dir())?;
+    // Snapshot the archive into a private temporary file so verification and extraction
+    // read the same bytes even if the original path is replaced concurrently.
+    let staged = {
+        let mut tmp = tempfile::Builder::new()
+            .prefix("restore-archive-")
+            .tempfile_in(paths.state_dir())?;
+        let mut src = File::open(archive).map_err(|e| {
+            if e.kind() == io::ErrorKind::NotFound {
+                BackupError::NotFound(archive.display().to_string())
+            } else {
+                BackupError::Io(e)
+            }
+        })?;
+        io::copy(&mut src, tmp.as_file_mut())?;
+        tmp.as_file_mut().sync_all()?;
+        tmp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o600))?;
+        tmp
+    };
+    let verify = verify_archive(staged.path());
     if !verify.ok {
         return Err(BackupError::InvalidArchive(format!(
             "backup verification failed: {}",
             verify.problems.join("; ")
         )));
     }
-
-    ensure_dir_700(&paths.state_dir())?;
     let work = tempfile::Builder::new()
         .prefix("restore-")
         .tempdir_in(paths.state_dir())?;
-    extract_archive(archive, work.path())?;
+    extract_archive(staged.path(), work.path())?;
 
     let manifest_bytes = fs::read(work.path().join(MANIFEST_ENTRY))?;
     let manifest: FullManifest = serde_json::from_slice(&manifest_bytes)
@@ -703,7 +770,6 @@ pub fn restore_full_backup(
         if rel == MANIFEST_ENTRY {
             continue;
         }
-        let bytes = fs::read(path)?;
         match route_entry(rel) {
             Route::Skip(_reason) => report.skipped_files.push(rel.clone()),
             Route::RemovedFeature => {
@@ -716,14 +782,16 @@ pub fn restore_full_backup(
                 // Old `.cyime-keys.json` from an Android backup: keep the record, never
                 // apply phone keyboard geometry or gestures. Validation happens during
                 // planning; the state file is only written after the dry-run check.
+                let bytes = fs::read(path)?;
                 crate::portable::LegacyKeysImport::parse(&bytes)?;
-                legacy_records.push(bytes.to_vec());
+                legacy_records.push(bytes);
                 report.skipped_files.push(rel.clone());
                 report
                     .conflicts
                     .push(format!("{rel}: legacy keyboard settings are kept as ignored legacy data"));
             }
             Route::Settings => {
+                let bytes = fs::read(path)?;
                 let target = paths.config_file();
                 let incoming = match unwrap_toml(&bytes) {
                     Some(text) => Some(text),
@@ -769,7 +837,7 @@ pub fn restore_full_backup(
                     continue;
                 }
                 let target = target_under(&paths.speech_tuning_dir(), &rest)?;
-                plan_plain_file(rel, target, bytes, mode, &mut ops, &mut report, "speech_tuning");
+                plan_plain_file(rel, target, path.clone(), mode, &mut ops, &mut report, "speech_tuning");
             }
             Route::Rime(rest) => {
                 if matches!(mode, ConflictMode::SettingsOnly) {
@@ -787,7 +855,7 @@ pub fn restore_full_backup(
                     continue;
                 }
                 let target = target_under(&paths.rime_user_dir(), &rest)?;
-                plan_plain_file(rel, target, bytes, mode, &mut ops, &mut report, "rime");
+                plan_plain_file(rel, target, path.clone(), mode, &mut ops, &mut report, "rime");
             }
         }
     }
@@ -797,44 +865,103 @@ pub fn restore_full_backup(
         return Ok(report);
     }
 
-    for bytes in &legacy_records {
-        crate::portable::record_legacy_keys(paths, bytes)?;
-    }
+    let legacy_target = crate::portable::legacy_record_path(paths);
+    let legacy_change = !legacy_records.is_empty();
+    let legacy_prev = if legacy_change {
+        match fs::read(&legacy_target) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(BackupError::Io(e)),
+        }
+    } else {
+        None
+    };
 
-    if !ops.is_empty() {
+    let safety = if create_safety && (!ops.is_empty() || legacy_change) {
         // Safety backup of the current data before touching anything.
         ensure_dir_700(&paths.backups_dir())?;
         let safety = paths.backups_dir().join(format!("pre-restore-{}.zip", now_millis()));
         create_full_backup(paths, version, BackupScope::All, &safety)?;
-    }
+        Some(safety)
+    } else {
+        None
+    };
 
-    for op in &ops {
-        if target_exists_symlink(&op.target) {
-            report.skipped_files.push(op.arc.clone());
-            report.conflicts.push(format!("{}: target is a symbolic link; skipped", op.arc));
-            continue;
+    let mut created_targets: Vec<PathBuf> = Vec::new();
+    let apply_result = (|| -> Result<(), BackupError> {
+        for op in &ops {
+            if is_symlink(&op.target) {
+                report.skipped_files.push(op.arc.clone());
+                report.conflicts.push(format!("{}: target is a symbolic link; skipped", op.arc));
+                continue;
+            }
+            let existed = match fs::symlink_metadata(&op.target) {
+                Ok(_) => true,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+                Err(e) => return Err(BackupError::Io(e)),
+            };
+            match &op.kind {
+                ApplyKind::WriteFile(source) => {
+                    write_file_600_from(source, &op.target)?;
+                }
+                ApplyKind::SettingsMerge { incoming } => {
+                    let existing = match fs::read_to_string(&op.target) {
+                        Ok(text) => text,
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+                        Err(e) => return Err(BackupError::Io(e)),
+                    };
+                    let merged = merge_toml_texts(&existing, incoming)
+                        .map_err(|e| BackupError::InvalidManifest(format!("{}: {e}", op.arc)))?;
+                    write_file_600(&op.target, merged.as_bytes())?;
+                }
+                ApplyKind::SettingsReplace { incoming } => {
+                    write_file_600(&op.target, incoming.as_bytes())?;
+                }
+            }
+            if !existed {
+                created_targets.push(op.target.clone());
+            }
+            report.restored_files.push(op.arc.clone());
         }
-        match &op.kind {
-            ApplyKind::Write(bytes) => {
-                write_file_600(&op.target, bytes)?;
-                report.restored_files.push(op.arc.clone());
-            }
-            ApplyKind::SettingsMerge { incoming } => {
-                let existing = match fs::read_to_string(&op.target) {
-                    Ok(text) => text,
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-                    Err(e) => return Err(BackupError::Io(e)),
-                };
-                let merged = merge_toml_texts(&existing, incoming)
-                    .map_err(|e| BackupError::InvalidManifest(format!("{}: {e}", op.arc)))?;
-                write_file_600(&op.target, merged.as_bytes())?;
-                report.restored_files.push(op.arc.clone());
-            }
-            ApplyKind::SettingsReplace { incoming } => {
-                write_file_600(&op.target, incoming.as_bytes())?;
-                report.restored_files.push(op.arc.clone());
+        if legacy_change {
+            for bytes in &legacy_records {
+                crate::portable::record_legacy_keys(paths, bytes)?;
             }
         }
+        Ok(())
+    })();
+
+    if let Err(err) = apply_result {
+        if let Some(safety) = &safety {
+            if let Err(rollback_err) = restore_full_backup_inner(
+                paths,
+                version,
+                safety,
+                false,
+                ConflictMode::Replace,
+                false,
+            ) {
+                eprintln!("cyime-backup: restore rollback failed: {rollback_err}");
+            }
+        }
+        if legacy_change {
+            match &legacy_prev {
+                Some(bytes) => {
+                    let _ = write_file_600(&legacy_target, bytes);
+                }
+                None => {
+                    let _ = fs::remove_file(&legacy_target);
+                }
+            }
+        }
+        for target in created_targets.iter().rev() {
+            if let Ok(meta) = fs::symlink_metadata(target) {
+                if meta.is_file() && !meta.file_type().is_symlink() {
+                    let _ = fs::remove_file(target);
+                }
+            }
+        }
+        return Err(err);
     }
     Ok(report)
 }
@@ -842,7 +969,7 @@ pub fn restore_full_backup(
 fn plan_plain_file(
     arc: &str,
     target: PathBuf,
-    bytes: Vec<u8>,
+    source: PathBuf,
     mode: ConflictMode,
     ops: &mut Vec<ApplyOp>,
     report: &mut RestoreReport,
@@ -857,7 +984,7 @@ fn plan_plain_file(
         }
     }
     let _ = base_label;
-    ops.push(ApplyOp { arc: arc.to_string(), target, kind: ApplyKind::Write(bytes) });
+    ops.push(ApplyOp { arc: arc.to_string(), target, kind: ApplyKind::WriteFile(source) });
 }
 
 impl From<zip::result::ZipError> for BackupError {

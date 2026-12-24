@@ -1,11 +1,11 @@
 use crate::error::IpcError;
 use crate::rate_limit::{RateLimitConfig, TokenBucket};
 use cyime_protocol::{
-    read_frame, server_handshake, write_frame, ControlRequest, ControlResponse, ControlStatus,
-    FrameError, CYIME_VERSION,
+    write_frame, ControlRequest, ControlResponse, ControlStatus, FrameError,
+    Hello, Welcome, CYIME_VERSION, MAX_FRAME_BYTES, PROTOCOL_VERSION,
 };
 use std::fs;
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::io::{AsRawFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+const HANDSHAKE_MAX_FRAME_BYTES: usize = 64 * 1024;
 
 /// Handles one request at a time on the server's shared handler mutex.
 pub trait ControlHandler: Send {
@@ -182,8 +184,25 @@ impl ControlServer {
                 })
             }
         };
-        fs::create_dir_all(&parent)?;
-        fs::set_permissions(&parent, fs::Permissions::from_mode(0o700))?;
+        let parent_created = match fs::metadata(&parent) {
+            Ok(meta) => {
+                if !meta.is_dir() {
+                    return Err(IpcError::InvalidPath {
+                        path: path.to_path_buf(),
+                        reason: "socket parent is not a directory".into(),
+                    });
+                }
+                false
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir_all(&parent)?;
+                true
+            }
+            Err(e) => return Err(IpcError::Io(e)),
+        };
+        if parent_created {
+            fs::set_permissions(&parent, fs::Permissions::from_mode(0o700))?;
+        }
 
         match fs::symlink_metadata(path) {
             Ok(meta) => {
@@ -215,10 +234,16 @@ impl ControlServer {
 
         let listener = UnixListener::bind(path)?;
         let setup = (|| -> Result<(u64, u64), IpcError> {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+            // fchmod on the listener fd cannot be redirected by replacing the path with a symlink.
+            if unsafe { libc::fchmod(listener.as_raw_fd(), 0o600) } != 0 {
+                return Err(IpcError::Io(io::Error::last_os_error()));
+            }
             listener.set_nonblocking(true)?;
-            let meta = fs::symlink_metadata(path)?;
-            Ok((meta.dev(), meta.ino()))
+            let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+            if unsafe { libc::fstat(listener.as_raw_fd(), &mut stat) } != 0 {
+                return Err(IpcError::Io(io::Error::last_os_error()));
+            }
+            Ok((stat.st_dev as u64, stat.st_ino as u64))
         })();
         let dev_ino = match setup {
             Ok(v) => v,
@@ -367,6 +392,20 @@ fn accept_loop(
     }
 }
 
+struct ConnectionGuard {
+    shared: Arc<Shared>,
+    dup: Option<RawFd>,
+}
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        if let Some(fd) = self.dup.take() {
+            self.shared.unregister_conn(fd);
+        }
+        self.shared.active_connections.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 fn spawn_connection(
     stream: UnixStream,
     shared: Arc<Shared>,
@@ -382,18 +421,120 @@ fn spawn_connection(
         .name("cyime-ipc-conn".to_string())
         .spawn(move || {
             let dup = account.register_conn(stream.as_raw_fd());
-            let shutdown_requested = serve_connection(stream, &account, &handler, &config);
-            if let Some(fd) = dup {
-                account.unregister_conn(fd);
-            }
+            let guard = ConnectionGuard {
+                shared: account,
+                dup,
+            };
+            let shutdown_requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                serve_connection(stream, &guard.shared, &handler, &config)
+            }))
+            .unwrap_or(false);
             if shutdown_requested {
-                account.trigger_shutdown();
+                guard.shared.trigger_shutdown();
             }
-            account.active_connections.fetch_sub(1, Ordering::AcqRel);
         });
     if spawned.is_err() {
         shared.active_connections.fetch_sub(1, Ordering::AcqRel);
     }
+}
+
+fn remaining_until(deadline: Instant) -> io::Result<Duration> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|d| !d.is_zero())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "frame read timed out"))
+}
+
+fn read_exact_until(
+    stream: &mut UnixStream,
+    buf: &mut [u8],
+    deadline: Instant,
+) -> io::Result<()> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        stream.set_read_timeout(Some(remaining_until(deadline)?))?;
+        match stream.read(&mut buf[filled..]) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "connection closed mid-frame",
+                ))
+            }
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// Reads one raw frame with a single overall deadline covering the length prefix and payload.
+fn read_raw_frame_timed(
+    stream: &mut UnixStream,
+    max_bytes: usize,
+    timeout: Duration,
+) -> Result<Option<Vec<u8>>, FrameError> {
+    let deadline = Instant::now() + timeout;
+    let mut len_buf = [0u8; 4];
+    stream.set_read_timeout(Some(remaining_until(deadline).map_err(FrameError::Io)?))?;
+    let mut first = [0u8; 1];
+    loop {
+        match stream.read(&mut first) {
+            Ok(0) => return Ok(None),
+            Ok(_) => {
+                len_buf[0] = first[0];
+                break;
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut => {
+                return Err(FrameError::Io(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "frame read timed out",
+                )))
+            }
+            Err(e) => return Err(FrameError::Io(e)),
+        }
+    }
+    read_exact_until(stream, &mut len_buf[1..], deadline).map_err(FrameError::Io)?;
+    let len = u32::from_be_bytes(len_buf) as usize;
+    if len > max_bytes {
+        return Err(FrameError::TooLarge(len));
+    }
+    let mut buf = vec![0u8; len];
+    read_exact_until(stream, &mut buf, deadline).map_err(FrameError::Io)?;
+    Ok(Some(buf))
+}
+
+fn server_handshake_timed(
+    stream: &mut UnixStream,
+    config: &ServerConfig,
+) -> Result<(), FrameError> {
+    let raw = read_raw_frame_timed(stream, HANDSHAKE_MAX_FRAME_BYTES, config.handshake_timeout)?
+        .ok_or_else(|| {
+            FrameError::Io(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "peer closed before hello",
+            ))
+        })?;
+    let hello: Hello = serde_json::from_slice(&raw)?;
+    if hello.protocol_version != PROTOCOL_VERSION {
+        let _ = write_frame(
+            stream,
+            &Welcome::reject(format!(
+                "protocol version mismatch: peer={} local={PROTOCOL_VERSION}",
+                hello.protocol_version
+            )),
+        );
+        return Err(FrameError::VersionMismatch {
+            peer: hello.protocol_version,
+            local: PROTOCOL_VERSION,
+        });
+    }
+    write_frame(
+        stream,
+        &Welcome::accept(CYIME_VERSION, config.capabilities.clone()),
+    )?;
+    Ok(())
 }
 
 fn serve_connection(
@@ -402,7 +543,6 @@ fn serve_connection(
     handler: &Arc<Mutex<dyn ControlHandler>>,
     config: &ServerConfig,
 ) -> bool {
-    let _ = stream.set_read_timeout(Some(config.handshake_timeout));
     let _ = stream.set_write_timeout(Some(config.write_timeout));
 
     if let Err(_err) = check_peer_uid(&stream) {
@@ -410,13 +550,11 @@ fn serve_connection(
         return false;
     }
 
-    let capabilities = config.capabilities.clone();
-    if server_handshake(&mut stream, CYIME_VERSION, capabilities).is_err() {
+    if server_handshake_timed(&mut stream, config).is_err() {
         let _ = stream.shutdown(std::net::Shutdown::Both);
         return false;
     }
 
-    let _ = stream.set_read_timeout(Some(config.read_timeout));
     let _ = stream.set_write_timeout(Some(config.write_timeout));
     let rate_limited = || -> Option<ControlResponse> {
         let limiter = shared.limiter.as_ref()?;
@@ -436,53 +574,59 @@ fn serve_connection(
         if shared.is_shutdown() {
             break;
         }
-        match read_frame::<_, ControlRequest>(&mut stream) {
-            Ok(Some(request)) => {
-                let is_shutdown = matches!(request, ControlRequest::Shutdown);
-                if let Some(response) = rate_limited() {
-                    if write_frame(&mut stream, &response).is_err() {
-                        break;
-                    }
-                    continue;
-                }
-                let response = dispatch(handler, request);
-                if write_frame(&mut stream, &response).is_err() {
-                    break;
-                }
-                if is_shutdown {
-                    let _ = stream.shutdown(std::net::Shutdown::Both);
-                    return true;
-                }
-            }
-            Ok(None) => {
-                // Clean EOF / client half-close before a new frame.
-                break;
-            }
+        let raw = match read_raw_frame_timed(&mut stream, MAX_FRAME_BYTES, config.read_timeout) {
+            Ok(Some(raw)) => raw,
+            Ok(None) => break,
             Err(FrameError::TooLarge(len)) => {
                 let response = ControlResponse::err(
                     ControlStatus::InvalidRequest,
-                    format!("frame too large: {len} bytes (max {})", cyime_protocol::MAX_FRAME_BYTES),
+                    format!("frame too large: {len} bytes (max {MAX_FRAME_BYTES})"),
                 );
                 let _ = write_frame(&mut stream, &response);
                 break;
             }
-            Err(FrameError::Json(err)) => {
-                // The frame length was valid, so the stream is still aligned; report and go on.
-                let (response, busy) = match rate_limited() {
-                    Some(resp) => (resp, true),
-                    None => (
-                        ControlResponse::err(
-                            ControlStatus::InvalidRequest,
-                            format!("invalid json: {err}"),
-                        ),
-                        false,
-                    ),
-                };
-                if write_frame(&mut stream, &response).is_err() || busy {
+            Err(FrameError::Io(e))
+                if e.kind() == io::ErrorKind::TimedOut
+                    || e.kind() == io::ErrorKind::WouldBlock =>
+            {
+                let response = ControlResponse::err(
+                    ControlStatus::InvalidRequest,
+                    "frame read timed out",
+                );
+                let _ = write_frame(&mut stream, &response);
+                break;
+            }
+            Err(FrameError::Io(_)) | Err(FrameError::Json(_)) | Err(FrameError::VersionMismatch { .. }) => break,
+        };
+
+        if let Some(response) = rate_limited() {
+            if write_frame(&mut stream, &response).is_err() {
+                break;
+            }
+            continue;
+        }
+
+        let request: ControlRequest = match serde_json::from_slice(&raw) {
+            Ok(request) => request,
+            Err(err) => {
+                let response = ControlResponse::err(
+                    ControlStatus::InvalidRequest,
+                    format!("invalid json: {err}"),
+                );
+                if write_frame(&mut stream, &response).is_err() {
                     break;
                 }
+                continue;
             }
-            Err(FrameError::Io(_)) | Err(FrameError::VersionMismatch { .. }) => break,
+        };
+        let is_shutdown = matches!(request, ControlRequest::Shutdown);
+        let response = dispatch(handler, request);
+        if write_frame(&mut stream, &response).is_err() {
+            break;
+        }
+        if is_shutdown {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+            return true;
         }
     }
 
@@ -529,5 +673,7 @@ fn check_peer_uid(stream: &UnixStream) -> Result<(), IpcError> {
 
 #[cfg(not(target_os = "linux"))]
 fn check_peer_uid(_stream: &UnixStream) -> Result<(), IpcError> {
-    Ok(())
+    Err(IpcError::Rejected(
+        "peer credential verification is only supported on Linux".into(),
+    ))
 }

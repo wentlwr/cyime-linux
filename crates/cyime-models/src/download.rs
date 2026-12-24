@@ -83,6 +83,56 @@ fn range_header(range: ByteRange) -> String {
     }
 }
 
+fn is_redirect(status: u16) -> bool {
+    matches!(status, 301 | 302 | 303 | 307 | 308)
+}
+
+fn url_host_is_local(host: &str) -> bool {
+    if host.eq_ignore_ascii_case("localhost") || host.ends_with(".localhost") {
+        return true;
+    }
+    let trimmed = host.trim_start_matches('[').trim_end_matches(']');
+    match trimmed.parse::<std::net::IpAddr>() {
+        Ok(ip) => match ip {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified()
+            }
+            std::net::IpAddr::V6(v6) => {
+                let segs = v6.segments();
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || (segs[0] & 0xfe00) == 0xfc00
+                    || (segs[0] & 0xffc0) == 0xfe80
+            }
+        },
+        Err(_) => false,
+    }
+}
+
+/// Resolve and validate one redirect hop. Rejects non-HTTP(S) targets, HTTPS downgrades,
+/// embedded credentials, and redirects from a public host into a local/private network.
+fn validate_redirect(current: &str, location: &str) -> Result<String, DownloadError> {
+    let current_url = url::Url::parse(current).map_err(|e| DownloadError::InvalidUrl(format!("{current}: {e}")))?;
+    let next = current_url
+        .join(location)
+        .map_err(|e| DownloadError::InvalidUrl(format!("redirect {location}: {e}")))?;
+    if !matches!(next.scheme(), "http" | "https") {
+        return Err(DownloadError::InvalidUrl(format!("redirect to unsupported scheme: {next}")));
+    }
+    if current_url.scheme() == "https" && next.scheme() == "http" {
+        return Err(DownloadError::InvalidUrl(format!("redirect downgrades https to http: {next}")));
+    }
+    if !next.username().is_empty() || next.password().is_some() {
+        return Err(DownloadError::InvalidUrl(format!("redirect contains credentials: {next}")));
+    }
+    let current_host = current_url.host_str().unwrap_or("");
+    let next_host = next.host_str().unwrap_or("");
+    if !url_host_is_local(current_host) && url_host_is_local(next_host) {
+        return Err(DownloadError::InvalidUrl(format!("redirect to local/private host rejected: {next}")));
+    }
+    Ok(next.to_string())
+}
+
 /// Real HTTP(S) downloader built on `ureq`. Proxies are picked up from the environment
 /// (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`) via `ureq`'s `try_proxy_from_env`.
 #[derive(Clone, Debug)]
@@ -119,6 +169,7 @@ impl HttpDownloader {
             .timeout_connect(self.timeout_connect)
             .timeout_read(self.timeout_read)
             .timeout_write(self.timeout_write)
+            .redirects(0)
             .try_proxy_from_env(true)
             .build()
     }
@@ -131,21 +182,52 @@ impl Downloader for HttpDownloader {
         range: Option<ByteRange>,
         sink: &mut dyn Write,
     ) -> Result<DownloadResponse, DownloadError> {
-        let lower = url.to_ascii_lowercase();
-        if !(lower.starts_with("http://") || lower.starts_with("https://")) {
-            return Err(DownloadError::InvalidUrl(url.to_string()));
-        }
         let agent = self.agent();
-        let mut request = agent.get(url);
-        if let Some(range) = range {
-            request = request.set("Range", &range_header(range));
+        let mut current = url.to_string();
+        let mut response = None;
+        for hop in 0..=5u8 {
+            let parsed = url::Url::parse(&current)
+                .map_err(|e| DownloadError::InvalidUrl(format!("{current}: {e}")))?;
+            if !matches!(parsed.scheme(), "http" | "https") {
+                return Err(DownloadError::InvalidUrl(current));
+            }
+            let mut request = agent.get(&current);
+            if let Some(range) = range {
+                request = request.set("Range", &range_header(range));
+            }
+            let result = match request.call() {
+                Ok(r) => r,
+                Err(ureq::Error::Status(416, _)) => return Err(DownloadError::RangeNotSatisfiable),
+                Err(ureq::Error::Status(code, r)) if is_redirect(code) => {
+                    if hop == 5 {
+                        return Err(DownloadError::InvalidUrl(format!("too many redirects from {url}")));
+                    }
+                    let location = r.header("Location").ok_or_else(|| {
+                        DownloadError::InvalidUrl(format!("redirect {code} without Location from {current}"))
+                    })?;
+                    current = validate_redirect(&current, location)?;
+                    continue;
+                }
+                Err(ureq::Error::Status(code, _)) => return Err(DownloadError::Status(code)),
+                Err(e) => return Err(DownloadError::Http(e.to_string())),
+            };
+            if is_redirect(result.status()) {
+                if hop == 5 {
+                    return Err(DownloadError::InvalidUrl(format!("too many redirects from {url}")));
+                }
+                let location = result.header("Location").ok_or_else(|| {
+                    DownloadError::InvalidUrl(format!(
+                        "redirect {} without Location from {current}",
+                        result.status()
+                    ))
+                })?;
+                current = validate_redirect(&current, location)?;
+                continue;
+            }
+            response = Some(result);
+            break;
         }
-        let response = match request.call() {
-            Ok(r) => r,
-            Err(ureq::Error::Status(416, _)) => return Err(DownloadError::RangeNotSatisfiable),
-            Err(ureq::Error::Status(code, _)) => return Err(DownloadError::Status(code)),
-            Err(e) => return Err(DownloadError::Http(e.to_string())),
-        };
+        let response = response.ok_or_else(|| DownloadError::InvalidUrl(format!("too many redirects from {url}")))?;
         let status = response.status();
         let content_range = response.header("Content-Range").map(|s| s.to_string());
         let content_length = response.header("Content-Length").and_then(|v| v.trim().parse::<u64>().ok());
@@ -153,8 +235,8 @@ impl Downloader for HttpDownloader {
         let written = io::copy(&mut reader, sink)?;
         let total_bytes = match (&content_range, content_length) {
             (Some(cr), _) => parse_content_range(cr).and_then(|p| p.total),
-            (None, Some(len)) => Some(len),
-            (None, None) => None,
+            (None, Some(len)) if status == 200 => Some(len),
+            _ => None,
         };
         Ok(DownloadResponse { status, content_range, total_bytes, bytes_written: written })
     }
@@ -177,21 +259,50 @@ impl LocalFileDownloader {
     }
 
     fn resolve(&self, url: &str) -> Result<PathBuf, DownloadError> {
-        if let Some(rest) = url.strip_prefix("file://") {
-            let rest = rest.strip_prefix("localhost").unwrap_or(rest);
-            if rest.is_empty() {
+        let raw = if let Some(rest) = url.strip_prefix("file://") {
+            let stripped = rest
+                .strip_prefix("localhost")
+                .filter(|tail| tail.is_empty() || tail.starts_with('/'))
+                .unwrap_or(rest);
+            if stripped.is_empty() {
                 return Err(DownloadError::InvalidUrl(url.to_string()));
             }
-            return Ok(PathBuf::from(rest));
-        }
-        if url.contains("://") {
-            return Err(DownloadError::InvalidUrl(url.to_string()));
-        }
-        let path = Path::new(url);
-        if path.is_absolute() || self.root.is_none() {
-            Ok(path.to_path_buf())
+            stripped
         } else {
-            Ok(self.root.as_ref().expect("checked").join(path))
+            if url.contains("://") {
+                return Err(DownloadError::InvalidUrl(url.to_string()));
+            }
+            url
+        };
+        let path = Path::new(raw);
+        if path.is_absolute() {
+            if self.root.is_some() {
+                return Err(DownloadError::InvalidUrl(format!(
+                    "absolute path rejected for rooted downloader: {url}"
+                )));
+            }
+            return Ok(path.to_path_buf());
+        }
+        match &self.root {
+            Some(root) => {
+                let mut rel = PathBuf::new();
+                for component in path.components() {
+                    match component {
+                        std::path::Component::Normal(part) => rel.push(part),
+                        std::path::Component::CurDir => {}
+                        _ => {
+                            return Err(DownloadError::InvalidUrl(format!(
+                                "unsafe relative path for rooted downloader: {url}"
+                            )))
+                        }
+                    }
+                }
+                if rel.as_os_str().is_empty() {
+                    return Err(DownloadError::InvalidUrl(url.to_string()));
+                }
+                Ok(root.join(rel))
+            }
+            None => Ok(path.to_path_buf()),
         }
     }
 }
@@ -232,3 +343,4 @@ impl Downloader for LocalFileDownloader {
         Ok(DownloadResponse { status, content_range, total_bytes: Some(total), bytes_written: written })
     }
 }
+

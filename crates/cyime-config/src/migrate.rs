@@ -257,26 +257,29 @@ pub fn is_mobile_only_key(key: &str) -> bool {
 /// Keys of removed features (plugin, clipboard, symbol-panel shortcut). Old configs and legacy
 /// maps carrying these keys are dropped during migration instead of being preserved.
 pub fn is_removed_feature_key(key: &str) -> bool {
-    if key == "backup.include_plugins"
-        || key == "backup_include_plugins"
-        || key == "keymap.toggle_symbol_panel"
-    {
+    if matches!(
+        key,
+        "backup.include_plugins"
+            | "backup_include_plugins"
+            | "keymap.toggle_symbol_panel"
+            | "plugins"
+            | "plugin"
+            | "clipboard"
+    ) {
         return true;
     }
-    let leaf = key.rsplit('.').next().unwrap_or(key);
-    key.starts_with("plugins.")
-        || key.starts_with("clipboard.")
-        || matches!(
-            leaf,
-            "plugins"
-                | "plugin"
-                | "clipboard"
-                | "installed_market_ids"
-                | "transcribe_plugin_active"
-                | "quick_actions_plugin_buttons_placed"
-        )
-        || leaf.starts_with("plugins_")
-        || leaf.starts_with("clipboard_")
+    if key.starts_with("plugins.") || key.starts_with("clipboard.") {
+        return true;
+    }
+    // Legacy flat mobile keys have no namespace prefix; nested keys are matched above by path.
+    if !key.contains('.') {
+        return matches!(
+            key,
+            "installed_market_ids" | "transcribe_plugin_active" | "quick_actions_plugin_buttons_placed"
+        ) || key.starts_with("plugins_")
+            || key.starts_with("clipboard_");
+    }
+    false
 }
 
 fn purge_removed_legacy(legacy: &mut BTreeMap<String, JsonValue>, warnings: &mut Vec<String>) -> bool {
@@ -644,3 +647,4 @@ pub fn parse_config_value(mut root: Table) -> Result<ParsedDoc, String> {
 
     Ok(ParsedDoc { config, warnings, migrated_from, needs_save })
 }
+

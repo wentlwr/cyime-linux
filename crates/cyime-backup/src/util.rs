@@ -1,8 +1,8 @@
 //! Internal helpers shared by the full ZIP and portable backup code paths.
 
 use std::fs;
-use std::io::{self, Read};
-use std::os::unix::fs::PermissionsExt;
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -42,20 +42,105 @@ pub fn read_limited<R: Read>(reader: &mut R, limit: u64) -> io::Result<Vec<u8>> 
     Ok(buf)
 }
 
+/// Create `path` (and missing ancestors) as private directories, rejecting symlinked or
+/// non-directory components. Existing ancestors are only validated, never re-chmodded.
 pub fn ensure_dir_700(path: &Path) -> io::Result<()> {
-    fs::create_dir_all(path)?;
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+    if path.as_os_str().is_empty() || path == Path::new(".") {
+        return Ok(());
+    }
+    let mut cur = std::path::PathBuf::new();
+    for comp in path.components() {
+        cur.push(comp.as_os_str());
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        format!("refusing symlinked directory component: {}", cur.display()),
+                    ));
+                }
+                if !meta.is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotADirectory,
+                        format!("directory component is not a directory: {}", cur.display()),
+                    ));
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                match fs::DirBuilder::new().mode(0o700).create(&cur) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                        let meta = fs::symlink_metadata(&cur)?;
+                        if meta.file_type().is_symlink() || !meta.is_dir() {
+                            return Err(io::Error::new(
+                                io::ErrorKind::PermissionDenied,
+                                format!("unsafe directory component: {}", cur.display()),
+                            ));
+                        }
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    if path.parent().is_some() {
+        let meta = fs::symlink_metadata(path)?;
+        let euid = unsafe { libc::geteuid() };
+        if meta.uid() != euid {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("directory {} is not owned by the current user", path.display()),
+            ));
+        }
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    }
     Ok(())
+}
+
+fn atomic_temp_in(parent: &Path) -> io::Result<tempfile::NamedTempFile> {
+    tempfile::Builder::new().prefix(".cyime-tmp-").tempfile_in(parent)
+}
+
+fn persist_0600(tmp: tempfile::NamedTempFile, target: &Path) -> io::Result<()> {
+    tmp.as_file().sync_all()?;
+    tmp.as_file().set_permissions(fs::Permissions::from_mode(0o600))?;
+    tmp.persist(target).map_err(|e| e.error)?;
+    if let Some(parent) = target.parent() {
+        if let Ok(dir) = fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
+    fs::set_permissions(target, fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
+
+fn parent_dir(path: &Path) -> &Path {
+    path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."))
 }
 
 /// Atomic 0600 write with a private parent directory.
 pub fn write_file_600(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        ensure_dir_700(parent)?;
-    }
-    cyime_protocol::atomic_write(path, bytes, 0o600)?;
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-    Ok(())
+    let parent = parent_dir(path);
+    ensure_dir_700(parent)?;
+    let mut tmp = atomic_temp_in(parent)?;
+    tmp.write_all(bytes)?;
+    persist_0600(tmp, path)
+}
+
+/// Copy a file (streaming) into `target` atomically with mode 0600.
+pub fn write_file_600_from(source: &Path, target: &Path) -> io::Result<()> {
+    let parent = parent_dir(target);
+    ensure_dir_700(parent)?;
+    let mut tmp = atomic_temp_in(parent)?;
+    let mut src = fs::File::open(source)?;
+    io::copy(&mut src, tmp.as_file_mut())?;
+    persist_0600(tmp, target)
+}
+
+/// True when the path itself exists and is a symbolic link (does not follow it).
+pub fn is_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path).map(|m| m.file_type().is_symlink()).unwrap_or(false)
 }
 
 /// Validate an archive entry name: relative POSIX path, no `.`/`..`/empty segments, no

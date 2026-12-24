@@ -69,8 +69,9 @@ qt_add_resources(cyime-control-center "cc_conf"
 
 include(GNUInstallDirs)
 install(TARGETS cyime-control-center RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/cyime-control-center.desktop")
-    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/cyime-control-center.desktop"
+set(CYIME_DESKTOP_FILE "${CYIME_REPO_ROOT}/packaging/desktop/cyime-control-center.desktop")
+if(EXISTS "${CYIME_DESKTOP_FILE}")
+    install(FILES "${CYIME_DESKTOP_FILE}"
         DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 endif()
 if(EXISTS "${CYIME_SOURCE_DATA_DIR}/themes")

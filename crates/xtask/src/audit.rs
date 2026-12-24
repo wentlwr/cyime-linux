@@ -56,7 +56,6 @@ fn exempt(relative: &str) -> bool {
     relative.starts_with("crates/xtask/")
         || relative.starts_with("crates/cyime-models/")
         || relative.starts_with("native/")
-        || relative.starts_with("data/rime-system-src/")
         || relative == "crates/cyime-protocol/src/lib.rs"
         || relative == "crates/cyime-config/src/migrate.rs"
         || relative == "scripts/gen-symbol-data.py"

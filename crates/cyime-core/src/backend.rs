@@ -38,6 +38,15 @@ pub trait Backend: Send {
     fn preedit(&self) -> String;
     fn candidates(&self) -> Vec<Candidate>;
     fn is_composing(&self) -> bool;
+    /// True while the current candidates are English word suggestions for a
+    /// letter-only input that produced no Chinese candidates.
+    fn is_english_suggestion(&self) -> bool {
+        false
+    }
+    /// True when `;` is part of the active double-pinyin scheme's code alphabet.
+    fn semicolon_is_code(&self) -> bool {
+        self.schema_kind() == SchemaKind::DoublePinyin
+    }
     fn commit_raw(&mut self) -> Option<String>;
     fn candidate_count(&self) -> usize {
         self.candidates().len()

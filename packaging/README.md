@@ -14,7 +14,7 @@ Nix 表达式均调用它），可用 [`packaging/check-layout.sh`](check-layout
 | `/usr/lib/fcitx5/libcyime.so` | Fcitx5 输入法 addon（唯一名 `cyime`）；发行版 addon 库目录，如 Arch `/usr/lib/fcitx5`、Fedora `/usr/lib64/fcitx5`、Debian `/usr/lib/<arch>/fcitx5` |
 | `/usr/lib/fcitx5/libcyime-ui.so` | Fcitx5 UI addon（唯一名 `cyime-ui`，Qt6/QML 候选面板） |
 | `/usr/share/cyime/themes/` | 主题 JSON：`index.json`、`aurora.json`（默认）、`paper.json`、`midnight.json`、`README.md` |
-| `/usr/share/cyime/schemas/`、`models/` | 方案与模型数据（`install.sh` 复制整个目录）；`models/` 包含 `catalog.json` 与内置只读语音模型 `speech-vinput-xasr/v1`（Vinput X-ASR，安装后默认自动启用） |
+| `/usr/share/cyime/models/`（及可选 `schemas/`） | 模型数据（`install.sh` 复制整个目录）：`catalog.json` 与内置只读语音模型 `speech-vinput-xasr/v1`（Vinput X-ASR，安装后默认自动启用）；源码存在 `data/schemas/` 时一并安装 |
 | `/usr/share/fcitx5/addon/cyime.conf` | Fcitx5 addon 描述：`Library=libcyime`、`Type=SharedLibrary`、`UniqueName=cyime` |
 | `/usr/share/fcitx5/addon/cyime-ui.conf` | UI addon 描述：`Library=libcyime-ui`、`Category=UI`、`UniqueName=cyime-ui` |
 | `/usr/share/fcitx5/inputmethod/cyime.conf` | 输入法定义（文件名主干即唯一名）：`Addon=cyime`、`Addon=cyime`、`Layout=us`、`Lang=zh_CN` |
@@ -71,6 +71,27 @@ cd packaging/arch && makepkg -si
 可选依赖 `librime`、`fcitx5-qt`、`fcitx5-gtk`；安装时以 `CYIME_LIBDIR=lib` 调用
 `install.sh`。PKGBUILD 显式设置 `PKGEXT='.pkg.tar'`，发布产物只保留源码 `cyime-1.16.13.tar.gz`
 和未压缩的 Arch 包 `cyime-1.16.13-1-x86_64.pkg.tar`，不再生成 `.pkg.tar.zst`。
+
+### 自动发布（GitHub Actions）
+
+推送到 `main`（或手动触发 `Release` workflow）时，`.github/workflows/release.yml` 会在
+Arch Linux 容器中构建并发布新的 GitHub Release，产物与上面的 Arch 打包一致：
+
+- `cyime-<version>.tar.gz`：源码包（包含 LFS 模型文件的真实内容）
+- `cyime-<version>-<pkgrel>-x86_64.pkg.tar`：Arch 安装包
+- `SHA256SUMS`：以上两个文件的校验和
+
+本地可以用同一个脚本手动出包（需要 Arch 构建环境、普通用户运行，`makepkg` 拒绝 root）：
+
+```bash
+CYIME_PKGREL=1 ./scripts/release-arch.sh
+# 产物默认输出到 release/，也可用 --out-dir DIR 指定
+```
+
+发布版本号取 `Cargo.toml` 的 `[workspace.package].version`，`pkgrel` 按
+“现有同版本 Release 最大后缀 + GitHub run number”递增，确保每次推送都生成唯一 tag 和包名。
+发布此前请确认仓库 Settings → Actions → General 的 Workflow permissions 允许读写
+（workflow 已声明 `contents: write`）。
 
 ### Fedora / RHEL
 

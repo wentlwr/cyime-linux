@@ -244,6 +244,7 @@ version = "1.16.13"
 dependencies = [
  "chrono",
  "cyime-protocol",
+ "libc",
  "rand",
  "serde",
  "serde_json",
@@ -282,6 +283,7 @@ dependencies = [
  "chrono",
  "cyime-protocol",
  "fs2",
+ "libc",
  "serde",
  "serde_json",
  "thiserror 1.0.69",
@@ -304,6 +306,7 @@ version = "1.16.13"
 dependencies = [
  "cyime-protocol",
  "libc",
+ "serde_json",
  "thiserror 1.0.69",
 ]
 
@@ -332,6 +335,7 @@ dependencies = [
  "tempfile",
  "thiserror 1.0.69",
  "ureq",
+ "url",
  "walkdir",
  "zip",
 ]
@@ -340,6 +344,7 @@ dependencies = [
 name = "cyime-protocol"
 version = "1.16.13"
 dependencies = [
+ "libc",
  "serde",
  "serde_json",
  "thiserror 1.0.69",

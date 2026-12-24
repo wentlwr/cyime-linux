@@ -4,13 +4,29 @@ use cyime_protocol::{
     NamedKey, SchemaInfo, SchemaKind,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 const PINYIN_TSV: &str = include_str!("../resources/pinyin_dict.tsv");
 const WUBI_TSV: &str = include_str!("../resources/wubi86_dict.tsv");
+const ENGLISH_WORDS_TXT: &str = include_str!("../resources/english_words.txt");
+const ENGLISH_SUGGESTION_LIMIT: usize = 20;
+const ENGLISH_SUGGESTION_MIN_LEN: usize = 2;
+
+fn english_words() -> &'static [&'static str] {
+    static WORDS: OnceLock<Vec<&'static str>> = OnceLock::new();
+    WORDS.get_or_init(|| {
+        let mut seen = HashSet::new();
+        ENGLISH_WORDS_TXT
+            .lines()
+            .map(str::trim)
+            .filter(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase()))
+            .filter(|w| seen.insert(*w))
+            .collect()
+    })
+}
 
 const SYLLABLES: &[&str] = &[
     "de", "shi", "yi", "ji", "wo", "ta", "you", "zai", "zhi", "ren", "li", "zhe", "ge", "zi", "zhei",
@@ -606,22 +622,10 @@ impl PinyinEntry {
 struct PinyinDict {
     entries: Vec<PinyinEntry>,
     by_code: Vec<u32>,
-    by_first_syllable: OnceLock<HashMap<&'static str, Vec<u32>>>,
+    by_first_syllable: HashMap<&'static str, Vec<u32>>,
 }
 
 impl PinyinDict {
-    fn by_first_syllable(&self) -> &HashMap<&'static str, Vec<u32>> {
-        self.by_first_syllable.get_or_init(|| {
-            let mut map: HashMap<&'static str, Vec<u32>> = HashMap::new();
-            for (idx, e) in self.entries.iter().enumerate() {
-                if let Some(first) = e.spaced.split_whitespace().next() {
-                    map.entry(first).or_default().push(idx as u32);
-                }
-            }
-            map
-        })
-    }
-
     fn load() -> Self {
         struct RawEntry {
             word: &'static str,
@@ -757,10 +761,16 @@ impl PinyinDict {
             by_code.extend(keyed[run_start..run_end].iter().map(|&(_, idx)| idx));
             run_start = run_end;
         }
+        let mut by_first_syllable: HashMap<&'static str, Vec<u32>> = HashMap::new();
+        for (idx, e) in entries.iter().enumerate() {
+            if let Some(first) = e.spaced.split_whitespace().next() {
+                by_first_syllable.entry(first).or_default().push(idx as u32);
+            }
+        }
         PinyinDict {
             entries,
             by_code,
-            by_first_syllable: OnceLock::new(),
+            by_first_syllable,
         }
     }
 
@@ -812,20 +822,29 @@ impl PinyinDict {
             return Vec::new();
         }
         let start = self.lower_bound_code(prefix);
-        let mut hits = Vec::new();
+        // Entry order is weight-descending, so the smallest indices are the most frequent.
+        let mut heap: BinaryHeap<usize> = BinaryHeap::with_capacity(limit.min(4096));
+        let mut scanned = 0usize;
         for &idx in &self.by_code[start..] {
             if !self.entries[idx as usize].concat.starts_with(prefix) {
                 break;
             }
-            hits.push(idx as usize);
-            if hits.len() > 50_000 {
+            let idx = idx as usize;
+            if heap.len() < limit {
+                heap.push(idx);
+            } else if let Some(&largest) = heap.peek() {
+                if idx < largest {
+                    heap.pop();
+                    heap.push(idx);
+                }
+            }
+            scanned += 1;
+            if scanned > 50_000 {
                 break;
             }
         }
-        // Entry order is weight-descending, so sorting by index ranks by frequency.
+        let mut hits = heap.into_vec();
         hits.sort_unstable();
-        hits.dedup();
-        hits.truncate(limit);
         hits
     }
 
@@ -848,10 +867,12 @@ impl PinyinDict {
             states.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
             states.truncate(BEAM);
             let end_max = (pos + MAX_WORD_BYTES).min(n);
+            let exact_lists: Vec<&[u32]> = ((pos + 1)..=end_max)
+                .map(|end| self.exact_indices(&query[pos..end]))
+                .collect();
             for (score, path) in states {
-                for end in (pos + 1)..=end_max {
-                    let code = &query[pos..end];
-                    let list = self.exact_indices(code);
+                for (offset, list) in exact_lists.iter().enumerate() {
+                    let end = pos + 1 + offset;
                     for &idx in list.iter().take(WORDS_PER_CODE) {
                         let idx = idx as usize;
                         let weight = self.entries[idx].weight.max(1) as f64;
@@ -906,54 +927,58 @@ impl PinyinDict {
             }
             states.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
             states.truncate(BEAM);
-            let Some(candidates) = self.by_first_syllable().get(typed[pos].text.as_str()) else {
+            let Some(candidates) = self.by_first_syllable.get(typed[pos].text.as_str()) else {
                 continue;
             };
-            for (score, path) in states {
-                let mut per_len = [0usize; MAX_WORD_LEN + 1];
-                let mut added = 0usize;
-                let mut inspected = 0usize;
-                for &idx in candidates {
-                    inspected += 1;
-                    if inspected > 3000 {
+            // The matches for this position do not depend on the incoming path, so scan
+            // the candidate bucket once and reuse the result for every beam state.
+            let mut per_len = [0usize; MAX_WORD_LEN + 1];
+            let mut selected: Vec<(usize, usize)> = Vec::new();
+            let mut inspected = 0usize;
+            for &idx in candidates {
+                inspected += 1;
+                if inspected > 3000 {
+                    break;
+                }
+                let idx = idx as usize;
+                let e = &self.entries[idx];
+                let k = e.syllable_count();
+                if k == 0 || pos + k > n || k > MAX_WORD_LEN || per_len[k] >= WORDS_PER_LEN {
+                    continue;
+                }
+                let mut ok = true;
+                let mut syls = e.spaced.split_whitespace();
+                for (j, ts) in typed[pos..pos + k].iter().enumerate() {
+                    let Some(syl) = syls.next() else {
+                        ok = false;
+                        break;
+                    };
+                    if syl != ts.text.as_str() {
+                        ok = false;
                         break;
                     }
-                    let idx = idx as usize;
-                    let e = &self.entries[idx];
-                    let k = e.syllable_count();
-                    if k == 0 || pos + k > n || k > MAX_WORD_LEN {
-                        continue;
-                    }
-                    let mut ok = true;
-                    let mut syls = e.spaced.split_whitespace();
-                    for (j, ts) in typed[pos..pos + k].iter().enumerate() {
-                        let Some(syl) = syls.next() else {
-                            ok = false;
-                            break;
-                        };
-                        if syl != ts.text.as_str() {
+                    if let Some(t) = ts.tone {
+                        if e.tone_at(j) != t {
                             ok = false;
                             break;
                         }
-                        if let Some(t) = ts.tone {
-                            if e.tone_at(j) != t {
-                                ok = false;
-                                break;
-                            }
-                        }
                     }
-                    if !ok || per_len[k] >= WORDS_PER_LEN {
-                        continue;
-                    }
-                    per_len[k] += 1;
-                    let weight = e.weight.max(1) as f64;
+                }
+                if !ok {
+                    continue;
+                }
+                per_len[k] += 1;
+                selected.push((k, idx));
+                if selected.len() >= MAX_WORD_LEN * WORDS_PER_LEN {
+                    break;
+                }
+            }
+            for (score, path) in states {
+                for &(k, idx) in &selected {
+                    let weight = self.entries[idx].weight.max(1) as f64;
                     let mut new_path = path.clone();
                     new_path.push(idx);
                     dp[pos + k].push((score + weight.ln() - LN_TOTAL, new_path));
-                    added += 1;
-                    if added >= MAX_WORD_LEN * WORDS_PER_LEN {
-                        break;
-                    }
                 }
             }
             let end_max = (pos + MAX_WORD_LEN).min(n);
@@ -1105,6 +1130,7 @@ pub struct BuiltinBackend {
     input: String,
     candidates: Vec<Candidate>,
     candidate_consumption: Vec<usize>,
+    english_suggestions: bool,
     user: UserDict,
     user_dict_path: Option<PathBuf>,
     last_forget: Option<ForgetRecord>,
@@ -1123,6 +1149,7 @@ impl BuiltinBackend {
             input: String::new(),
             candidates: Vec::new(),
             candidate_consumption: Vec::new(),
+            english_suggestions: false,
             user: UserDict::default(),
             user_dict_path: None,
             last_forget: None,
@@ -1176,7 +1203,14 @@ impl BuiltinBackend {
     }
 
     pub fn pin_word(&mut self, word: &str) {
-        let next = self.user.pinned.values().copied().max().unwrap_or(0) + 1;
+        let next = self
+            .user
+            .pinned
+            .values()
+            .copied()
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
         self.user.pinned.insert(word.to_string(), next);
         self.user.forgotten.remove(word);
         self.rebuild();
@@ -1290,28 +1324,15 @@ impl BuiltinBackend {
         }
         let learned = self.user.learned.get(text).copied().unwrap_or(0) as i64;
         let len = text.chars().count() as i64;
+        let neg_weight = -(weight.min(i64::MAX as u64) as i64);
         match tier {
             TIER_SENTENCE_TOP => (1, 0, -learned, 0, 0, order),
-            TIER_DICTIONARY => (2, -len, -learned, -(weight as i64), 0, order),
-            TIER_WUBI => (2, -learned, -(weight as i64), 0, 0, order),
-            TIER_PREFIX_FALLBACK => (
-                3,
-                -(level as i64),
-                -learned,
-                -(weight as i64),
-                0,
-                order,
-            ),
-            TIER_PREDICTION => (4, -len, -learned, -(weight as i64), 0, order),
-            TIER_PARTIAL_PREDICTION => (4, len, -learned, -(weight as i64), 0, order),
-            _ => (
-                tier + 2,
-                -len,
-                -learned,
-                -(weight as i64),
-                0,
-                order,
-            ),
+            TIER_DICTIONARY => (2, -len, -learned, neg_weight, 0, order),
+            TIER_WUBI => (2, -learned, neg_weight, 0, 0, order),
+            TIER_PREFIX_FALLBACK => (3, -(level as i64), -learned, neg_weight, 0, order),
+            TIER_PREDICTION => (4, -len, -learned, neg_weight, 0, order),
+            TIER_PARTIAL_PREDICTION => (4, len, -learned, neg_weight, 0, order),
+            _ => (tier + 2, -len, -learned, neg_weight, 0, order),
         }
     }
 
@@ -1333,8 +1354,9 @@ impl BuiltinBackend {
             .collect();
         keyed.sort_by(|a, b| a.0.cmp(&b.0));
         let mut out: Vec<Candidate> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
         for (_, mut cand, consume) in keyed {
-            if out.iter().any(|c| c.text == cand.text) {
+            if !seen.insert(cand.text.clone()) {
                 continue;
             }
             let learned = self.user.learned.get(&cand.text).copied().unwrap_or(0) > 0;
@@ -1620,13 +1642,71 @@ impl BuiltinBackend {
         self.finalize(scored)
     }
 
-    fn rebuild(&mut self) {
+    fn english_suggestion_input(&self) -> bool {
+        matches!(
+            self.schema_kind,
+            SchemaKind::FullPinyin | SchemaKind::DoublePinyin
+        ) && self.input.chars().count() >= ENGLISH_SUGGESTION_MIN_LEN
+            && self.input.bytes().all(|b| b.is_ascii_lowercase())
+    }
+
+    fn build_english_candidates(&mut self) -> Vec<Candidate> {
+        let query = self.input.clone();
+        let mut words: Vec<String> = Vec::with_capacity(ENGLISH_SUGGESTION_LIMIT);
+        let mut first_rank = None;
+        let mut exact_rank = None;
+        for (rank, &word) in english_words().iter().enumerate() {
+            if !word.starts_with(&query) || self.user.forgotten.contains(word) {
+                continue;
+            }
+            first_rank.get_or_insert(rank);
+            if word == query {
+                exact_rank = Some(rank);
+            }
+            if words.len() < ENGLISH_SUGGESTION_LIMIT {
+                words.push(word.to_string());
+            }
+        }
+
+        // A common full word the user already finished (`cat`, `win`) belongs
+        // first; fragments and abbreviations (`th`, `com`) that are dwarfed by
+        // their completions stay in frequency order.
+        if let (Some(rank), Some(first)) = (exact_rank, first_rank) {
+            if query.chars().count() >= 3 && rank <= first * 4 + 100 {
+                words.retain(|w| w != &query);
+                words.insert(0, query.clone());
+                words.truncate(ENGLISH_SUGGESTION_LIMIT);
+            }
+        }
+
+        let consume = query.chars().count();
         self.candidate_consumption.clear();
-        let next = match self.schema_kind {
+        let mut out = Vec::with_capacity(words.len());
+        for (i, word) in words.into_iter().enumerate() {
+            let learned =
+                self.user.learned.contains_key(&word) || self.user.pinned.contains_key(&word);
+            let mut cand = Candidate::new(word);
+            cand.learned = learned;
+            cand.source = CandidateSource::Engine;
+            cand.engine_index = Some(i as i32);
+            out.push(cand);
+            self.candidate_consumption.push(consume);
+        }
+        out
+    }
+
+    fn rebuild(&mut self) {
+        self.english_suggestions = false;
+        self.candidate_consumption.clear();
+        let mut next = match self.schema_kind {
             SchemaKind::FullPinyin | SchemaKind::DoublePinyin => self.build_pinyin_candidates(),
             SchemaKind::Wubi => self.build_wubi_candidates(),
             _ => Vec::new(),
         };
+        if next.is_empty() && self.english_suggestion_input() {
+            next = self.build_english_candidates();
+            self.english_suggestions = !next.is_empty();
+        }
         self.candidates = next;
     }
 }
@@ -1667,6 +1747,7 @@ impl Backend for BuiltinBackend {
         self.input.clear();
         self.candidates.clear();
         self.candidate_consumption.clear();
+        self.english_suggestions = false;
         Ok(())
     }
 
@@ -1680,6 +1761,11 @@ impl Backend for BuiltinBackend {
 
     fn schema_kind(&self) -> SchemaKind {
         self.schema_kind
+    }
+
+    fn semicolon_is_code(&self) -> bool {
+        self.schema_kind == SchemaKind::DoublePinyin
+            && self.scheme.map(|s| s.uses_semicolon).unwrap_or(false)
     }
 
     fn set_options(&mut self, opts: &BackendOptions) {
@@ -1775,6 +1861,7 @@ impl Backend for BuiltinBackend {
             self.input.clear();
             self.candidates.clear();
             self.candidate_consumption.clear();
+            self.english_suggestions = false;
         }
         BackendReply {
             consumed: true,
@@ -1822,6 +1909,7 @@ impl Backend for BuiltinBackend {
         self.input.clear();
         self.candidates.clear();
         self.candidate_consumption.clear();
+        self.english_suggestions = false;
     }
 
     fn input(&self) -> String {
@@ -1878,7 +1966,12 @@ impl Backend for BuiltinBackend {
         let raw = std::mem::take(&mut self.input);
         self.candidates.clear();
         self.candidate_consumption.clear();
+        self.english_suggestions = false;
         Some(raw)
+    }
+
+    fn is_english_suggestion(&self) -> bool {
+        self.english_suggestions
     }
 
     fn sentence_candidates(&self, readings: &[String], span_len: usize) -> Vec<String> {
@@ -1898,13 +1991,14 @@ impl Backend for BuiltinBackend {
             return Vec::new();
         }
         let mut out: Vec<String> = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
         for &raw_idx in list {
             let idx = raw_idx as usize;
             let e = &dict.entries[idx];
             if e.word.chars().count() != span_len {
                 continue;
             }
-            if self.user.forgotten.contains(e.word) || out.iter().any(|w| w == e.word) {
+            if self.user.forgotten.contains(e.word) || !seen.insert(e.word) {
                 continue;
             }
             out.push(e.word.to_string());
@@ -1931,6 +2025,3 @@ impl Backend for BuiltinBackend {
         BuiltinBackend::set_user_dict_path(self, path);
     }
 }
-
-#[allow(dead_code)]
-fn _ensure_path_usage(_p: &Path) {}

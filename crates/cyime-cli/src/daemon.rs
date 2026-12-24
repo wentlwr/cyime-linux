@@ -84,14 +84,32 @@ fn daemonize() -> Result<()> {
 }
 
 fn write_pid(paths: &XdgPaths) -> Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let pid_path = paths.pid_file();
-    if let Some(parent) = pid_path.parent() {
-        fs::create_dir_all(parent)?;
+    let mut f = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&pid_path)
+        .with_context(|| format!("open pid file {}", pid_path.display()))?;
+    if !f.metadata()?.is_file() {
+        bail!("pid path {} is not a regular file", pid_path.display());
     }
-    let mut f = OpenOptions::new().create(true).write(true).truncate(true).open(&pid_path)?;
+    f.set_permissions(fs::Permissions::from_mode(0o600))?;
     writeln!(f, "{}", std::process::id())?;
     f.sync_all().ok();
     Ok(())
+}
+
+fn remove_pid_if_ours(path: &std::path::Path) {
+    let ours = std::process::id().to_string();
+    if let Ok(contents) = fs::read_to_string(path) {
+        if contents.trim() == ours {
+            let _ = fs::remove_file(path);
+        }
+    }
 }
 
 /// Run the control daemon until Shutdown/SIGINT/SIGTERM.
@@ -103,11 +121,24 @@ pub fn run_daemon(paths: XdgPaths, opts: DaemonOptions) -> Result<()> {
     install_signal_handlers();
 
     let lock_path = paths.lock_file();
-    if let Some(parent) = lock_path.parent() {
-        fs::create_dir_all(parent)?;
+    let lock_file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&lock_path)
+            .with_context(|| format!("open lock file {}", lock_path.display()))?
+    };
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if !lock_file.metadata()?.is_file() {
+            bail!("lock path {} is not a regular file", lock_path.display());
+        }
+        lock_file.set_permissions(fs::Permissions::from_mode(0o600))?;
     }
-    let lock_file = OpenOptions::new().create(true).read(true).write(true).open(&lock_path)
-        .with_context(|| format!("open lock file {}", lock_path.display()))?;
     if lock_file.try_lock_exclusive().is_err() {
         bail!("another cyime daemon is already running (lock {})", lock_path.display());
     }
@@ -115,6 +146,7 @@ pub fn run_daemon(paths: XdgPaths, opts: DaemonOptions) -> Result<()> {
     let socket_path = opts.socket.clone().unwrap_or_else(|| paths.control_socket());
     let mut host = EngineHost::new(paths.clone(), opts.offline || cfg!(feature = "offline"));
     host.prewarm_speech();
+    thread::spawn(|| cyime_core::preload_builtin_dicts());
     let shutdown = host.shutdown_flag();
     let handler: Arc<Mutex<dyn ControlHandler>> = Arc::new(Mutex::new(host));
     let reload_handler = handler.clone();
@@ -146,8 +178,7 @@ pub fn run_daemon(paths: XdgPaths, opts: DaemonOptions) -> Result<()> {
 
     handle.shutdown();
     let _ = server_thread.join();
-    let _ = fs::remove_file(&socket_path);
-    let _ = fs::remove_file(paths.pid_file());
+    remove_pid_if_ours(&paths.pid_file());
     // The lock file is intentionally kept; flock is released when the descriptor closes.
     drop(lock_file);
     Ok(())

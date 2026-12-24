@@ -447,11 +447,7 @@ fn cmd_diagnose(ctx: &Ctx) -> Result<i32, String> {
 
 fn cmd_deploy_check(ctx: &Ctx) -> Result<i32, String> {
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let script = if repo.join("packaging/check-layout.sh").is_file() {
-        repo.join("packaging/check-layout.sh")
-    } else {
-        PathBuf::from("packaging/check-layout.sh")
-    };
+    let script = repo.join("packaging/check-layout.sh");
     let mut checks: Vec<Value> = Vec::new();
     if script.is_file() {
         let output = std::process::Command::new("bash").arg(&script).arg("--source").output();
@@ -481,41 +477,54 @@ fn cmd_deploy_check(ctx: &Ctx) -> Result<i32, String> {
 
 fn cmd_event(ctx: &Ctx, follow: bool) -> Result<i32, String> {
     let mut last_revision: Option<u64> = None;
+    let mut client: Option<ControlClient> = None;
     loop {
-        if let Some(mut client) = ctx.try_connect() {
-            let snap = match Ctx::request_on(&mut client, ControlRequest::GetSnapshot)? {
-                ControlSuccess::Snapshot(s) => s,
-                other => return Err(format!("unexpected response: {other:?}")),
-            };
-            if last_revision != Some(snap.revision) || !follow {
-                let event = json!({
-                    "type": "snapshot",
-                    "revision": snap.revision,
-                    "schema": snap.schema_id,
-                    "composing": snap.composing,
-                    "input_code": snap.input_code,
-                    "preedit": snap.preedit.text,
-                    "candidates": snap.candidates.iter().map(|c| c.text.clone()).collect::<Vec<_>>(),
-                });
-                if ctx.json {
-                    println!("{}", serde_json::to_string(&event).unwrap_or_default());
-                } else {
-                    println!(
-                        "revision={} schema={} composing={} code={} preedit={}",
-                        snap.revision, snap.schema_id, snap.composing, snap.input_code, snap.preedit.text
-                    );
-                }
-                last_revision = Some(snap.revision);
-            }
-            if !follow {
-                return Ok(0);
-            }
-            std::thread::sleep(Duration::from_millis(300));
-        } else if follow {
-            std::thread::sleep(Duration::from_millis(500));
-        } else {
-            return Err(format!("daemon not running (socket {})", ctx.socket.display()));
+        if client.is_none() {
+            client = ctx.try_connect();
         }
+        let Some(active) = client.as_mut() else {
+            if !follow {
+                return Err(format!("daemon not running (socket {})", ctx.socket.display()));
+            }
+            std::thread::sleep(Duration::from_millis(500));
+            continue;
+        };
+        let snap = match Ctx::request_on(active, ControlRequest::GetSnapshot) {
+            Ok(ControlSuccess::Snapshot(s)) => s,
+            Ok(other) => return Err(format!("unexpected response: {other:?}")),
+            Err(e) => {
+                if !follow {
+                    return Err(e);
+                }
+                client = None;
+                std::thread::sleep(Duration::from_millis(500));
+                continue;
+            }
+        };
+        if last_revision != Some(snap.revision) || !follow {
+            let event = json!({
+                "type": "snapshot",
+                "revision": snap.revision,
+                "schema": snap.schema_id,
+                "composing": snap.composing,
+                "input_code": snap.input_code,
+                "preedit": snap.preedit.text,
+                "candidates": snap.candidates.iter().map(|c| c.text.clone()).collect::<Vec<_>>(),
+            });
+            if ctx.json {
+                println!("{}", serde_json::to_string(&event).unwrap_or_default());
+            } else {
+                println!(
+                    "revision={} schema={} composing={} code={} preedit={}",
+                    snap.revision, snap.schema_id, snap.composing, snap.input_code, snap.preedit.text
+                );
+            }
+            last_revision = Some(snap.revision);
+        }
+        if !follow {
+            return Ok(0);
+        }
+        std::thread::sleep(Duration::from_millis(300));
     }
 }
 

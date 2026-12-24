@@ -456,6 +456,14 @@ fn validate_entry(entry: &ModelEntry) -> Result<(), ModelError> {
             return Err(invalid_entry(id, format!("file_hashes entry '{path}' is not in files")));
         }
     }
+    // A hash list must cover every installed file; partial maps would leave files unchecked.
+    if !entry.file_hashes.is_empty() {
+        for f in &entry.files {
+            if !entry.file_hashes.contains_key(f) {
+                return Err(invalid_entry(id, format!("file_hashes has no digest for file '{f}'")));
+            }
+        }
+    }
 
     if entry.bundled {
         if entry.is_per_file() {

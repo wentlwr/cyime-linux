@@ -855,11 +855,50 @@ QJsonObject DaemonClient::callCliJson(const QStringList &args, int timeoutMs)
         return missing();
     }
     QProcess proc;
+    QEventLoop loop;
+    QTimer timer;
+    timer.setSingleShot(true);
+    bool started = false;
+    bool finished = false;
+    bool failedStart = false;
+    QObject::connect(&proc, &QProcess::started, &loop, [&]() {
+        started = true;
+        loop.quit();
+    });
+    QObject::connect(&proc, QOverload<QProcess::ProcessError>::of(&QProcess::errorOccurred), &loop,
+                     [&](QProcess::ProcessError e) {
+                         if (e == QProcess::FailedToStart) {
+                             failedStart = true;
+                             loop.quit();
+                         }
+                     });
+    QObject::connect(&proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), &loop,
+                     [&](int, QProcess::ExitStatus) {
+                         finished = true;
+                         loop.quit();
+                     });
+    QObject::connect(&timer, &QTimer::timeout, &loop, [&]() { loop.quit(); });
+
+    timer.start(2000);
     proc.start(executable, QStringList{QStringLiteral("--json")} + args);
-    if (!proc.waitForStarted(2000)) {
+    if (!started && !finished && !failedStart) {
+        loop.exec(QEventLoop::ExcludeUserInputEvents);
+    }
+    if (failedStart) {
         return missing();
     }
-    if (!proc.waitForFinished(timeoutMs)) {
+    if (!started && !finished) {
+        if (proc.state() != QProcess::NotRunning) {
+            proc.kill();
+            proc.waitForFinished(500);
+        }
+        return missing();
+    }
+    if (!finished) {
+        timer.start(qMax(0, timeoutMs));
+        loop.exec(QEventLoop::ExcludeUserInputEvents);
+    }
+    if (!finished) {
         proc.kill();
         proc.waitForFinished(1000);
         QJsonObject o;
@@ -883,10 +922,11 @@ void DaemonClient::runCliAsync(const QString &requestId, const QVariantList &arg
     auto *proc = new QProcess(this);
     if (m_pendingCli.contains(requestId)) {
         QProcess *old = m_pendingCli.take(requestId);
-        if (old && old->state() != QProcess::NotRunning) {
-            old->kill();
-        }
         if (old) {
+            old->disconnect(this);
+            if (old->state() != QProcess::NotRunning) {
+                old->kill();
+            }
             old->deleteLater();
         }
     }
@@ -896,7 +936,7 @@ void DaemonClient::runCliAsync(const QString &requestId, const QVariantList &arg
     auto timedOut = std::make_shared<bool>(false);
 
     auto finish = [this, proc, requestId, argList, reported](int exitCode, QProcess::ExitStatus status, bool wasTimeout) {
-        if (*reported) {
+        if (*reported || m_pendingCli.value(requestId) != proc) {
             return;
         }
         *reported = true;
@@ -933,7 +973,7 @@ void DaemonClient::runCliAsync(const QString &requestId, const QVariantList &arg
         if (e != QProcess::FailedToStart) {
             return;
         }
-        if (*reported) {
+        if (*reported || m_pendingCli.value(requestId) != proc) {
             return;
         }
         *reported = true;
@@ -948,7 +988,9 @@ void DaemonClient::runCliAsync(const QString &requestId, const QVariantList &arg
         proc->deleteLater();
     });
     connect(proc, &QProcess::finished, this, [this, proc, requestId]() {
-        m_pendingCli.remove(requestId);
+        if (m_pendingCli.value(requestId) == proc) {
+            m_pendingCli.remove(requestId);
+        }
         proc->deleteLater();
     });
 
@@ -968,7 +1010,7 @@ void DaemonClient::runCliAsync(const QString &requestId, const QVariantList &arg
     if (executable.isEmpty()) {
         // Trigger the same notification as a failed start without launching anything.
         QMetaObject::invokeMethod(proc, [this, proc, requestId, reported, finish]() {
-            if (*reported) {
+            if (*reported || m_pendingCli.value(requestId) != proc) {
                 return;
             }
             *reported = true;

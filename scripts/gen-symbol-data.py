@@ -16,6 +16,7 @@ import argparse
 import os
 import re
 import sys
+import tempfile
 import unicodedata
 from collections import namedtuple
 from pathlib import Path
@@ -1587,14 +1588,24 @@ def main(argv=None):
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     payload = render_output(rows)
-    tmp_path = output_path.with_name(output_path.name + ".tmp-" + str(os.getpid()))
     try:
-        with open(tmp_path, "w", encoding="utf-8", newline="\n") as handle:
+        mode = output_path.stat().st_mode & 0o777
+    except FileNotFoundError:
+        mode = 0o644
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=output_path.name + ".tmp-", dir=str(output_path.parent)
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(payload)
-        os.replace(tmp_path, output_path)
-    finally:
-        if tmp_path.exists():
-            tmp_path.unlink()
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp_name, mode)
+        os.replace(tmp_name, output_path)
+    except BaseException:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
     verify_output_file(output_path, rows)
 
     unique_symbols = len({row[3] for row in rows})

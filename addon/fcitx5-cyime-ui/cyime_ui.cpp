@@ -17,6 +17,7 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QEvent>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
@@ -32,6 +33,7 @@
 #include <QQuickItem>
 #include <QQuickView>
 #include <QQuickWindow>
+#include <QSGRendererInterface>
 #include <QScreen>
 #include <QString>
 #include <QStringList>
@@ -224,6 +226,11 @@ bool fcitx::CyimeUI::ensureQt() {
                         "Qt Quick windows cannot be created";
         return false;
     }
+    // The panels are a few plain rectangles/texts. Software rasterization avoids
+    // pulling the GPU driver and GL/RHI contexts into the fcitx5 process, which
+    // costs ~150MB RSS for no visible benefit here.
+    QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
+
     engine_ = std::make_unique<QQmlEngine>();
     engine_->setOutputWarningsToStandardError(true);
 
@@ -1123,6 +1130,10 @@ void fcitx::CyimeUI::processQtEvents() {
     }
     qtPumping_ = true;
     QCoreApplication::processEvents(QEventLoop::AllEvents, 8);
+    // QML destroys its Repeater delegates and bindings via deleteLater(); with
+    // no Qt exec() level running, processEvents() defers those forever and each
+    // keystroke leaks QML objects. Deliver them explicitly.
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     qtPumping_ = false;
 }
 

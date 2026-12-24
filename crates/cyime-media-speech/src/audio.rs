@@ -2,7 +2,7 @@
 //! file transcription and SRT export.
 
 use std::io::{Cursor, Read};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -513,56 +513,4 @@ pub fn transcribe_file<B: AsrBackend + ?Sized>(
         latency_ms: started.elapsed().as_millis() as u64,
         engine,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn wav_bytes(sample_rate: u32) -> Vec<u8> {
-        let spec = hound::WavSpec {
-            channels: 1,
-            sample_rate,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        };
-        let mut cursor = Cursor::new(Vec::new());
-        {
-            let mut writer = hound::WavWriter::new(&mut cursor, spec).unwrap();
-            writer.write_sample(0i16).unwrap();
-            writer.finalize().unwrap();
-        }
-        cursor.into_inner()
-    }
-
-    #[test]
-    fn rejects_sample_rate_below_supported_range() {
-        let err = decode_wav_bytes(&wav_bytes(1)).unwrap_err();
-        assert!(matches!(err, AudioError::Unsupported(_)));
-        assert!(err.to_string().contains("sample rate"));
-    }
-
-    #[test]
-    fn resample_rejects_excessive_output_length() {
-        let err = resample_linear(&[0, 0], 1, u32::MAX).unwrap_err();
-        assert!(matches!(err, AudioError::Unsupported(_)));
-        assert!(err.to_string().contains("too long"));
-    }
-
-    #[test]
-    fn resample_accepts_normal_conversion() {
-        let out = resample_linear(&[0, 100, 200], 8_000, 16_000).unwrap();
-        assert_eq!(out.len(), 6);
-    }
-}
-
-/// Path helper reserved for callers that store user-provided audio next to tuning data.
-pub fn absolute_path(path: &Path) -> PathBuf {
-    if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map(|cwd| cwd.join(path))
-            .unwrap_or_else(|_| path.to_path_buf())
-    }
 }

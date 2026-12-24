@@ -41,6 +41,13 @@ impl AsrBackend for AnyBackend {
         }
     }
 
+    fn unload(&mut self) {
+        match self {
+            AnyBackend::Fixture(b) => b.unload(),
+            AnyBackend::Sherpa(b) => b.unload(),
+        }
+    }
+
     fn begin_session(
         &mut self,
         config: &SessionConfig,

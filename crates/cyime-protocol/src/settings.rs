@@ -79,27 +79,124 @@ impl Default for Config {
 
 impl Config {
     pub fn validate(&self) -> Result<(), String> {
+        if self.version != CONFIG_VERSION {
+            return Err(format!(
+                "version must be {CONFIG_VERSION}, got {}",
+                self.version
+            ));
+        }
         if self.page_size < MIN_PAGE_SIZE || self.page_size > MAX_PAGE_SIZE {
             return Err(format!(
                 "page_size must be within {MIN_PAGE_SIZE}..={MAX_PAGE_SIZE}, got {}",
                 self.page_size
             ));
         }
+        if self.candidate.page_size != self.page_size
+            || self.candidate.page_size < MIN_PAGE_SIZE
+            || self.candidate.page_size > MAX_PAGE_SIZE
+        {
+            return Err(format!(
+                "candidate.page_size must match page_size ({}) within {MIN_PAGE_SIZE}..={MAX_PAGE_SIZE}, got {}",
+                self.page_size, self.candidate.page_size
+            ));
+        }
+        if self.candidate.max_visible_rows == 0 || self.candidate.max_visible_rows > 20 {
+            return Err(format!(
+                "candidate.max_visible_rows must be within 1..=20, got {}",
+                self.candidate.max_visible_rows
+            ));
+        }
+        if !self.appearance.font_size.is_finite()
+            || !(6.0..=96.0).contains(&self.appearance.font_size)
+            || !self.appearance.candidate_font_size.is_finite()
+            || !(6.0..=96.0).contains(&self.appearance.candidate_font_size)
+        {
+            return Err("appearance font sizes must be finite and within 6..=96".into());
+        }
+        if !self.appearance.opacity.is_finite()
+            || !(0.0..=1.0).contains(&self.appearance.opacity)
+        {
+            return Err("appearance.opacity must be finite and within 0.0..=1.0".into());
+        }
+        if self.appearance.corner_radius > 64 {
+            return Err("appearance.corner_radius must be <= 64".into());
+        }
+        if self.engine.max_candidates == 0 || self.engine.max_candidates > 1000 {
+            return Err("engine.max_candidates must be within 1..=1000".into());
+        }
+        if self.engine.max_sentence_length == 0 || self.engine.max_sentence_length > 128 {
+            return Err("engine.max_sentence_length must be within 1..=128".into());
+        }
+        if !(8000..=48000).contains(&self.speech.sample_rate)
+            || !(1..=2).contains(&self.speech.channels)
+            || self.speech.max_seconds == 0
+            || self.speech.max_seconds > 600
+        {
+            return Err("speech sample_rate/channels/max_seconds out of range".into());
+        }
+        if self.assistant.timeout_ms == 0
+            || self.assistant.timeout_ms > 600_000
+            || self.assistant.max_tokens == 0
+            || self.assistant.max_tokens > 8192
+            || self.assistant.temperature_milli > 2000
+        {
+            return Err("assistant timeout_ms/max_tokens/temperature_milli out of range".into());
+        }
         if self.schema.trim().is_empty() {
             return Err("schema must not be empty".into());
         }
-        if self.keymap.voice_trigger.is_some() {
-            let trigger = self.keymap.voice_trigger.as_deref().unwrap();
+        if let Some(trigger) = self.keymap.voice_trigger.as_deref() {
             if trigger.is_empty() {
                 return Err("voice_trigger must not be empty".into());
             }
         }
         self.keymap.validate()?;
+        let mut effective_keymap = self.keymap.clone();
+        self.keys
+            .apply(&mut effective_keymap)
+            .map_err(|e| format!("keys: {e}"))?;
+        effective_keymap.validate()?;
         Ok(())
     }
     /// Clamp out-of-range presentation values instead of failing hard when reading old files.
     pub fn sanitize(&mut self) {
         self.page_size = self.page_size.clamp(MIN_PAGE_SIZE, MAX_PAGE_SIZE);
+        self.candidate.page_size = self.page_size;
+        if self.candidate.max_visible_rows == 0 || self.candidate.max_visible_rows > 20 {
+            self.candidate.max_visible_rows = DEFAULT_PAGE_SIZE;
+        }
+        if !self.appearance.font_size.is_finite() {
+            self.appearance.font_size = default_font_size();
+        }
+        self.appearance.font_size = self.appearance.font_size.clamp(6.0, 96.0);
+        if !self.appearance.candidate_font_size.is_finite() {
+            self.appearance.candidate_font_size = 20.0;
+        }
+        self.appearance.candidate_font_size =
+            self.appearance.candidate_font_size.clamp(6.0, 96.0);
+        if !self.appearance.opacity.is_finite() {
+            self.appearance.opacity = 0.97;
+        }
+        self.appearance.opacity = self.appearance.opacity.clamp(0.0, 1.0);
+        self.appearance.corner_radius = self.appearance.corner_radius.min(64);
+        self.engine.max_candidates = self.engine.max_candidates.clamp(1, 1000);
+        self.engine.max_sentence_length = self.engine.max_sentence_length.clamp(1, 128);
+        if !(8000..=48000).contains(&self.speech.sample_rate) {
+            self.speech.sample_rate = 16000;
+        }
+        if !(1..=2).contains(&self.speech.channels) {
+            self.speech.channels = 1;
+        }
+        if self.speech.max_seconds == 0 || self.speech.max_seconds > 600 {
+            self.speech.max_seconds = 60;
+        }
+        if self.assistant.timeout_ms == 0 || self.assistant.timeout_ms > 600_000 {
+            self.assistant.timeout_ms = 30_000;
+        }
+        if self.assistant.max_tokens == 0 || self.assistant.max_tokens > 8192 {
+            self.assistant.max_tokens = 512;
+        }
+        self.assistant.temperature_milli = self.assistant.temperature_milli.min(2000);
         if self.schema.trim().is_empty() {
             self.schema = default_schema();
         }
@@ -476,3 +573,4 @@ impl Default for BackupConfig {
         }
     }
 }
+

@@ -8,13 +8,13 @@
 use std::collections::BTreeMap;
 use std::fs;
 
-use cyime_protocol::{RestoreReport, XdgPaths};
+use cyime_protocol::{BackupScope, RestoreReport, XdgPaths};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::full::create_full_backup;
 use crate::util::{
-    ensure_dir_700, merge_toml_texts, now_rfc3339, toml_text_from_json, unwrap_toml,
+    ensure_dir_700, is_symlink, merge_toml_texts, now_rfc3339, toml_text_from_json, unwrap_toml,
     write_file_600, SETTINGS_FORMAT,
 };
 use crate::{BackupError, ConflictMode};
@@ -184,7 +184,7 @@ impl LegacyKeysImport {
     }
 }
 
-fn legacy_record_path(paths: &XdgPaths) -> std::path::PathBuf {
+pub(crate) fn legacy_record_path(paths: &XdgPaths) -> std::path::PathBuf {
     paths.state_dir().join("portable-legacy.json")
 }
 
@@ -239,6 +239,11 @@ pub fn import_portable_bytes(
         let legacy = import.into_portable(version).legacy.expect("legacy section is set");
         let data = serde_json::to_vec_pretty(&legacy)
             .map_err(|e| BackupError::UnsupportedPortable(e.to_string()))?;
+        ensure_dir_700(&paths.backups_dir())?;
+        let safety = paths
+            .backups_dir()
+            .join(format!("pre-portable-{}.zip", crate::util::now_millis()));
+        create_full_backup(paths, version, BackupScope::All, &safety)?;
         write_file_600(&legacy_record_path(paths), &data)?;
         report.restored_files.push("legacy/cyime-keys.json (recorded as ignored legacy data)".into());
         for item in &legacy.ignored {
@@ -272,22 +277,30 @@ fn import_portable_data(
         match incoming {
             Some(text) => {
                 let target = paths.config_file();
-                if target.exists() {
-                    report.conflicts.push(format!("settings: target {} already exists", target.display()));
-                }
-                let bytes = if merge {
-                    let existing = match fs::read_to_string(&target) {
-                        Ok(text) => text,
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-                        Err(e) => return Err(BackupError::Io(e)),
-                    };
-                    merge_toml_texts(&existing, &text)
-                        .map_err(|e| BackupError::UnsupportedPortable(format!("settings: {e}")))?
-                        .into_bytes()
+                if is_symlink(&target) {
+                    report.conflicts.push(format!(
+                        "settings: target {} is a symbolic link; skipped",
+                        target.display()
+                    ));
+                    report.skipped_files.push("settings".into());
                 } else {
-                    text.into_bytes()
-                };
-                ops.push(PortableOp { label: "settings".into(), target, bytes });
+                    if target.exists() {
+                        report.conflicts.push(format!("settings: target {} already exists", target.display()));
+                    }
+                    let bytes = if merge {
+                        let existing = match fs::read_to_string(&target) {
+                            Ok(text) => text,
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                            Err(e) => return Err(BackupError::Io(e)),
+                        };
+                        merge_toml_texts(&existing, &text)
+                            .map_err(|e| BackupError::UnsupportedPortable(format!("settings: {e}")))?
+                            .into_bytes()
+                    } else {
+                        text.into_bytes()
+                    };
+                    ops.push(PortableOp { label: "settings".into(), target, bytes });
+                }
             }
             None => {
                 report.conflicts.push("settings: section is not a JSON object compatible with TOML".into());
@@ -352,31 +365,40 @@ fn import_portable_data(
         }
     }
 
-    // legacy section is recorded but never applied.
-    if let Some(legacy) = &portable.legacy {
-        ensure_dir_700(&paths.state_dir())?;
+    // legacy section is recorded but never applied; write it after the safety backup.
+    let legacy_record_bytes = if let Some(legacy) = &portable.legacy {
         let data = serde_json::to_vec_pretty(legacy)
             .map_err(|e| BackupError::UnsupportedPortable(e.to_string()))?;
-        write_file_600(&legacy_record_path(paths), &data)?;
         report.skipped_files.push("legacy".into());
-    }
+        Some(data)
+    } else {
+        None
+    };
     for key in portable.unknown.keys() {
         report.skipped_files.push(format!("unknown:{key}"));
     }
 
-    if !ops.is_empty() {
+    if !ops.is_empty() || legacy_record_bytes.is_some() {
         ensure_dir_700(&paths.backups_dir())?;
         let safety = paths
             .backups_dir()
             .join(format!("pre-portable-{}.zip", crate::util::now_millis()));
-        create_full_backup(paths, version, cyime_protocol::BackupScope::All, &safety)?;
+        create_full_backup(paths, version, BackupScope::All, &safety)?;
     }
     for op in ops {
+        if is_symlink(&op.target) {
+            report.conflicts.push(format!("{}: target is a symbolic link; skipped", op.label));
+            continue;
+        }
         if let Some(parent) = op.target.parent() {
             ensure_dir_700(parent)?;
         }
         write_file_600(&op.target, &op.bytes)?;
         report.restored_files.push(op.label);
+    }
+    if let Some(data) = &legacy_record_bytes {
+        ensure_dir_700(&paths.state_dir())?;
+        write_file_600(&legacy_record_path(paths), data)?;
     }
     Ok(report)
 }

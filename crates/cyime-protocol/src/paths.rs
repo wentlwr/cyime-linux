@@ -26,18 +26,57 @@ fn env_path(key: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+#[cfg(unix)]
+fn passwd_home() -> Option<PathBuf> {
+    use std::ffi::{CStr, OsString};
+    use std::os::unix::ffi::OsStringExt;
+
+    let uid = unsafe { libc::geteuid() };
+    let mut buf = vec![0u8; 2048];
+    loop {
+        let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut result: *mut libc::passwd = std::ptr::null_mut();
+        let rc = unsafe {
+            libc::getpwuid_r(
+                uid,
+                &mut pwd,
+                buf.as_mut_ptr() as *mut libc::c_char,
+                buf.len(),
+                &mut result,
+            )
+        };
+        if rc == libc::ERANGE && buf.len() < 1 << 20 {
+            let len = buf.len() * 2;
+            buf.resize(len, 0);
+            continue;
+        }
+        if rc != 0 || result.is_null() || pwd.pw_dir.is_null() {
+            return None;
+        }
+        let cstr = unsafe { CStr::from_ptr(pwd.pw_dir) };
+        return Some(PathBuf::from(OsString::from_vec(cstr.to_bytes().to_vec())));
+    }
+}
+
 fn home_dir() -> PathBuf {
     if let Some(home) = env_path("HOME") {
         return home;
     }
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if let Ok(meta) = std::fs::metadata("/proc/self") {
-            return PathBuf::from(format!("/tmp/cyime-home-{}", meta.uid()));
+    if let Some(home) = passwd_home() {
+        if !home.as_os_str().is_empty() {
+            return home;
         }
     }
-    PathBuf::from("/tmp")
+    #[cfg(unix)]
+    {
+        let uid = unsafe { libc::geteuid() };
+        return env::temp_dir().join(format!("cyime-home-{uid}"));
+    }
+    #[cfg(not(unix))]
+    {
+        PathBuf::from("/tmp")
+    }
 }
 
 impl XdgPaths {
@@ -171,23 +210,21 @@ impl XdgPaths {
             self.model_downloads_dir(),
             self.runtime_dir(),
         ];
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let euid = unsafe { libc::geteuid() };
         for d in dirs {
             match std::fs::symlink_metadata(&d) {
                 Ok(meta) => {
-                    if meta.file_type().is_symlink() {
-                        if !std::fs::metadata(&d).map(|m| m.is_dir()).unwrap_or(false) {
-                            return Err(std::io::Error::new(
-                                std::io::ErrorKind::InvalidInput,
-                                format!("{} is not a directory", d.display()),
-                            ));
-                        }
-                        continue;
-                    }
-                    if !meta.is_dir() {
+                    if meta.file_type().is_symlink() || !meta.is_dir() {
                         return Err(std::io::Error::new(
                             std::io::ErrorKind::InvalidInput,
-                            format!("{} is not a directory", d.display()),
+                            format!("{} is not a real directory", d.display()),
+                        ));
+                    }
+                    if meta.uid() != euid {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            format!("{} is not owned by the current user", d.display()),
                         ));
                     }
                     if meta.permissions().mode() & 0o077 != 0 {

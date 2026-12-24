@@ -16,7 +16,7 @@ use cyime_protocol::XdgPaths;
 use serde::{Deserialize, Serialize};
 
 /// Default hold-to-talk threshold in milliseconds.
-pub const DEFAULT_HOLD_THRESHOLD_MS: u64 = 1000;
+pub const DEFAULT_HOLD_THRESHOLD_MS: u64 = 850;
 /// Default time to wait for a final transcription after release.
 pub const DEFAULT_FINAL_TIMEOUT_MS: u64 = 3000;
 

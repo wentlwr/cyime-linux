@@ -9,7 +9,8 @@ pub mod full_pinyin_aux;
 pub mod full_pinyin_tail;
 pub mod ngram;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::types::{
     AlgebraRequest, AlgebraResult, FullPinyinAuxRequest, FullPinyinAuxResponse,
@@ -38,10 +39,24 @@ pub fn offer_full_pinyin_tails(
     full_pinyin_tail::offer_full_pinyin_tails_request(request)
 }
 
+fn cached_ngram(path: &Path) -> Option<Arc<ngram::NgramModel>> {
+    static CACHE: OnceLock<Mutex<Option<(PathBuf, Arc<ngram::NgramModel>)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    let mut guard = cache.lock().ok()?;
+    if let Some((cached_path, model)) = guard.as_ref() {
+        if cached_path == path {
+            return Some(model.clone());
+        }
+    }
+    let model = Arc::new(ngram::NgramModel::open(path)?);
+    *guard = Some((path.to_path_buf(), model.clone()));
+    Some(model)
+}
+
 pub fn sentence_rescore_scores(
     request: &SentenceRescoreRequest,
 ) -> Result<SentenceRescoreResponse, NativeError> {
-    let model = ngram::NgramModel::open(Path::new(&request.model_path))
+    let model = cached_ngram(Path::new(&request.model_path))
         .ok_or(NativeError::ModelUnavailable)?;
     let scores = request
         .texts

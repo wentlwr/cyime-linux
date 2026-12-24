@@ -19,6 +19,7 @@ const FILE_MODE: u32 = 0o600;
 struct StoreState {
     warnings: Vec<String>,
     needs_save: bool,
+    read_only: bool,
 }
 
 pub struct ConfigStore {
@@ -99,12 +100,14 @@ impl ConfigStore {
                 let mut st = self.lock();
                 st.warnings.clear();
                 st.needs_save = false;
+                st.read_only = false;
                 return Config::default();
             }
             Err(e) => {
                 let mut st = self.lock();
                 st.warnings = vec![format!("failed to read {}: {e}", path.display())];
                 st.needs_save = false;
+                st.read_only = false;
                 return Config::default();
             }
         };
@@ -120,7 +123,18 @@ impl ConfigStore {
                 let mut st = self.lock();
                 st.warnings = warnings;
                 st.needs_save = parsed.needs_save;
+                st.read_only = false;
                 parsed.config
+            }
+            Err(err) if err.to_string().starts_with("unsupported config version") => {
+                let mut st = self.lock();
+                st.warnings = vec![format!(
+                    "config {} uses an unsupported newer version ({err}); leaving it untouched",
+                    path.display()
+                )];
+                st.needs_save = false;
+                st.read_only = true;
+                Config::default()
             }
             Err(err) => {
                 let target = corrupt_path(&path);
@@ -135,6 +149,7 @@ impl ConfigStore {
                 let mut st = self.lock();
                 st.warnings = warnings;
                 st.needs_save = true;
+                st.read_only = false;
                 Config::default()
             }
         }
@@ -155,19 +170,24 @@ impl ConfigStore {
     }
 
     fn lock_store(&self) -> Result<fs::File, ConfigError> {
+        self.paths.ensure_dirs().map_err(ConfigError::Io)?;
         let dir = self.paths.config_dir();
-        fs::create_dir_all(&dir).map_err(ConfigError::Io)?;
-        let mode = fs::symlink_metadata(&dir).map_err(ConfigError::Io)?.permissions().mode() & 0o777;
-        if mode & 0o077 != 0 {
-            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).map_err(ConfigError::Io)?;
-        }
         let path = dir.join(".config.lock");
         let file = fs::OpenOptions::new()
             .create(true)
             .read(true)
             .write(true)
             .mode(FILE_MODE)
+            .custom_flags(libc::O_NOFOLLOW)
             .open(&path)
+            .map_err(ConfigError::Io)?;
+        if !file.metadata().map_err(ConfigError::Io)?.is_file() {
+            return Err(ConfigError::Io(std::io::Error::new(
+                ErrorKind::InvalidInput,
+                "config lock path is not a regular file",
+            )));
+        }
+        file.set_permissions(fs::Permissions::from_mode(FILE_MODE))
             .map_err(ConfigError::Io)?;
         file.lock_exclusive().map_err(ConfigError::Io)?;
         Ok(file)
@@ -179,6 +199,11 @@ impl ConfigStore {
     }
 
     fn save_unlocked(&self, config: &Config) -> Result<(), ConfigError> {
+        if self.lock().read_only {
+            return Err(ConfigError::Validation(
+                "config file uses an unsupported newer version; refusing to overwrite it".into(),
+            ));
+        }
         validate_ranges(config)?;
         config.validate().map_err(ConfigError::Validation)?;
         let text = to_toml(config)?;
@@ -193,7 +218,6 @@ impl ConfigStore {
         }
         atomic_write(&path, text.as_bytes(), FILE_MODE)?;
         let mut st = self.lock();
-        st.warnings.clear();
         st.needs_save = false;
         Ok(())
     }

@@ -375,18 +375,18 @@ QVariantMap SettingsBridge::apply()
         }
         if (resp.value(QStringLiteral("ok")).toBool()) {
             const QJsonObject payload = resp.value(QStringLiteral("payload")).toObject();
-            QString warning;
             if (payload.value(QStringLiteral("type")).toString() == QLatin1String("ack")
                 && payload.contains(QStringLiteral("accepted"))
                 && !payload.value(QStringLiteral("accepted")).toBool(true)) {
-                warning = payload.value(QStringLiteral("message")).toString(QStringLiteral("守护进程未接受配置"));
+                m_lastError = payload.value(QStringLiteral("message")).toString(QStringLiteral("守护进程未接受配置"));
+                emit statusChanged();
+                return QVariantMap{{QStringLiteral("ok"), false},
+                                   {QStringLiteral("code"), QStringLiteral("config_rejected")},
+                                   {QStringLiteral("message"), m_lastError}};
             }
             adoptAppliedConfig(payload);
-            QString message = QStringLiteral("配置已应用到守护进程");
-            if (!warning.isEmpty()) {
-                message = QStringLiteral("配置已提交，但守护进程提示：%1").arg(warning);
-            }
-            return QVariantMap{{QStringLiteral("ok"), warning.isEmpty()}, {QStringLiteral("message"), message}};
+            return QVariantMap{{QStringLiteral("ok"), true},
+                               {QStringLiteral("message"), QStringLiteral("配置已应用到守护进程")}};
         }
     }
 
@@ -433,6 +433,8 @@ QVariantMap SettingsBridge::apply()
         for (auto i = appliedKeys.size(); i-- > 0;) {
             const QJsonValue original = backwardValue(appliedKeys.at(i));
             if (original.isUndefined()) {
+                // CLI has no `config unset`; a newly created key cannot be restored here.
+                rollbackFailures.append(appliedKeys.at(i));
                 continue;
             }
             const QJsonObject rollback = m_daemon->callCliJson(

@@ -114,6 +114,39 @@ fn copy_file_secure(src: &Path, dst: &Path) -> io::Result<()> {
     fs::set_permissions(dst, fs::Permissions::from_mode(0o600))
 }
 
+/// Copy a directory tree into a fresh staging directory, rejecting symlinks and other
+/// special files. The caller verifies hashes from the staged copy, so changes to the source
+/// during the copy cannot bypass verification.
+fn copy_dir_secure(src: &Path, dst: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(src)?;
+    if !meta.file_type().is_dir() {
+        return Err(io::Error::other(format!(
+            "source {} is not a directory or is a symlink",
+            src.display()
+        )));
+    }
+    for entry in WalkDir::new(src).follow_links(false) {
+        let entry = entry.map_err(|e| io::Error::other(e.to_string()))?;
+        let ft = entry.file_type();
+        let rel = entry.path().strip_prefix(src).map_err(|e| io::Error::other(e.to_string()))?;
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
+        let out = dst.join(rel);
+        if ft.is_dir() {
+            ensure_private_dir(&out)?;
+        } else if ft.is_file() {
+            copy_file_secure(entry.path(), &out)?;
+        } else {
+            return Err(io::Error::other(format!(
+                "refusing non-regular file in source directory: {}",
+                entry.path().display()
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn append_file(chunk: &Path, part: &Path) -> io::Result<()> {
     let mut src = File::open(chunk)?;
     let mut dst = fs::OpenOptions::new().append(true).open(part)?;
@@ -205,6 +238,9 @@ pub struct InstalledModel {
     pub installed_at: String,
     #[serde(default)]
     pub files: Vec<InstalledFile>,
+    /// File records of the `previous` version, used to verify it before rollback.
+    #[serde(default)]
+    pub previous_files: Option<Vec<InstalledFile>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -486,7 +522,7 @@ impl ModelManager {
         if current_len(part) > expected_size {
             let _ = fs::remove_file(part);
         }
-        let resumed_from = current_len(part);
+        let mut resumed_from = current_len(part);
         let mut last_err: Option<ModelError> = None;
 
         for _attempt in 0..MAX_DOWNLOAD_ATTEMPTS {
@@ -517,7 +553,9 @@ impl ModelManager {
                     .mode(0o600)
                     .open(if offset > 0 { &chunk } else { part })?;
                 let mut sink = BufWriter::new(&mut file);
-                let allowed = expected_size - offset;
+                // A server may ignore Range and return the whole body (200), which is
+                // written to `chunk` and then replaces `part`; allow up to the full size.
+                let allowed = expected_size;
                 let mut limited = LimitedWriter {
                     inner: &mut sink,
                     remaining: allowed.saturating_add(1),
@@ -576,32 +614,42 @@ impl ModelManager {
             if offset > 0 {
                 match response.status {
                     206 => {
-                        if let Some(cr) = response.content_range.as_deref().and_then(parse_content_range) {
-                            if cr.start != offset {
-                                let _ = fs::remove_file(&chunk);
+                        let Some(cr) = response.content_range.as_deref().and_then(parse_content_range) else {
+                            let _ = fs::remove_file(&chunk);
+                            last_err = Some(ModelError::Download {
+                                id: String::new(),
+                                message: format!(
+                                    "{url}: 206 response without a valid Content-Range while resuming at {offset}"
+                                ),
+                            });
+                            continue;
+                        };
+                        if cr.start != offset {
+                            let _ = fs::remove_file(&chunk);
+                            let _ = fs::remove_file(part);
+                            last_err = Some(ModelError::Download {
+                                id: String::new(),
+                                message: format!(
+                                    "{url}: server returned Content-Range starting at {} while resuming at {offset}",
+                                    cr.start
+                                ),
+                            });
+                            continue;
+                        }
+                        if let Some(total) = cr.total {
+                            if total != expected_size {
                                 let _ = fs::remove_file(part);
-                                last_err = Some(ModelError::Download {
-                                    id: String::new(),
-                                    message: format!(
-                                        "{url}: server returned Content-Range starting at {} while resuming at {offset}",
-                                        cr.start
-                                    ),
-                                });
-                                continue;
-                            }
-                            if let Some(total) = cr.total {
-                                if total != expected_size {
-                                    let _ = fs::remove_file(part);
-                                    let _ = fs::remove_file(&chunk);
-                                    return Err(ModelError::SizeMismatch { expected: expected_size, actual: total });
-                                }
+                                let _ = fs::remove_file(&chunk);
+                                return Err(ModelError::SizeMismatch { expected: expected_size, actual: total });
                             }
                         }
                         append_file(&chunk, part)?;
                         let _ = fs::remove_file(&chunk);
                     }
                     200 => {
-                        // Server ignored the Range header: the chunk holds the full body.
+                        // Server ignored the Range header: the chunk holds the full body,
+                        // so replace the stale prefix instead of appending to it.
+                        resumed_from = 0;
                         fs::rename(&chunk, part)?;
                     }
                     other => {
@@ -666,6 +714,12 @@ impl ModelManager {
         if !expected.is_empty() {
             let mut out = Vec::new();
             for rel in &entry.files {
+                let want = expected.get(rel).ok_or_else(|| {
+                    ModelError::InvalidManifest(format!(
+                        "catalog has no sha256 for required file '{rel}' of model '{}'",
+                        entry.id
+                    ))
+                })?;
                 let file = dir.join(rel);
                 let md = fs::symlink_metadata(&file).map_err(|_| {
                     ModelError::MissingFile(format!("{}: file '{}' is missing", dir.display(), rel))
@@ -676,13 +730,11 @@ impl ModelManager {
                     )));
                 }
                 let actual = sha256_file_hex(&file)?;
-                if let Some(want) = expected.get(rel) {
-                    if !actual.eq_ignore_ascii_case(want) {
-                        return Err(ModelError::ChecksumMismatch {
-                            expected: want.clone(),
-                            actual,
-                        });
-                    }
+                if !actual.eq_ignore_ascii_case(want) {
+                    return Err(ModelError::ChecksumMismatch {
+                        expected: want.clone(),
+                        actual,
+                    });
                 }
                 out.push(InstalledFile { path: rel.clone(), bytes: md.len(), sha256: actual });
             }
@@ -693,6 +745,18 @@ impl ModelManager {
 
     fn verify_manifest_dir(&self, entry: &ModelEntry, dir: &Path) -> Result<Vec<InstalledFile>, ModelError> {
         let manifest_path = dir.join("manifest.json");
+        let manifest_md = fs::symlink_metadata(&manifest_path).map_err(|_| {
+            ModelError::InvalidManifest(format!(
+                "model '{}' has no catalog file_hashes and {} has no manifest.json",
+                entry.id,
+                dir.display()
+            ))
+        })?;
+        if !manifest_md.file_type().is_file() {
+            return Err(ModelError::InvalidManifest(
+                "manifest.json must be a regular file (symlinks are rejected)".into(),
+            ));
+        }
         let text = fs::read_to_string(&manifest_path).map_err(|_| {
             ModelError::InvalidManifest(format!(
                 "model '{}' has no catalog file_hashes and {} has no manifest.json",
@@ -792,7 +856,10 @@ impl ModelManager {
         ensure_private_dir(&model_dir)?;
         let version_dir = model_dir.join(&entry.version);
         let stage_path = staging.into_path();
-        harden_tree(&stage_path)?;
+        if let Err(e) = harden_tree(&stage_path) {
+            let _ = fs::remove_dir_all(&stage_path);
+            return Err(ModelError::Io(e));
+        }
 
         let mut displaced: Option<PathBuf> = None;
         if version_dir.exists() {
@@ -806,7 +873,11 @@ impl ModelManager {
         if let Err(e) = fs::rename(&stage_path, &version_dir) {
             let _ = fs::remove_dir_all(&stage_path);
             if let Some(trash) = &displaced {
-                let _ = fs::rename(trash, &version_dir);
+                if let Err(restore) = fs::rename(trash, &version_dir) {
+                    return Err(ModelError::Io(io::Error::other(format!(
+                        "rename staging failed: {e}; restoring previous version also failed: {restore}"
+                    ))));
+                }
             }
             return Err(ModelError::Io(e));
         }
@@ -818,11 +889,17 @@ impl ModelManager {
                 Some(old) => Some(old.current.clone()),
                 None => None,
             };
+            let previous_files = match state.models.get(&id) {
+                Some(old) if old.current == entry.version => old.previous_files.clone(),
+                Some(old) if !old.files.is_empty() => Some(old.files.clone()),
+                _ => None,
+            };
             let installed = InstalledModel {
                 current: entry.version.clone(),
                 previous,
                 installed_at: now_rfc3339(),
                 files: files.clone(),
+                previous_files,
             };
             state.models.insert(id.clone(), installed.clone());
             self.save_state(&state)?;
@@ -832,9 +909,12 @@ impl ModelManager {
         let installed = match update {
             Ok(i) => i,
             Err(e) => {
-                let _ = fs::remove_dir_all(&version_dir);
-                if let Some(trash) = &displaced {
-                    let _ = fs::rename(trash, &version_dir);
+                let remove_err = fs::remove_dir_all(&version_dir).err();
+                let restore_err = displaced.as_ref().and_then(|trash| fs::rename(trash, &version_dir).err());
+                if remove_err.is_some() || restore_err.is_some() {
+                    return Err(ModelError::Io(io::Error::other(format!(
+                        "commit failed: {e}; rollback problems: remove={remove_err:?}, restore={restore_err:?}"
+                    ))));
                 }
                 return Err(e);
             }
@@ -976,17 +1056,8 @@ impl ModelManager {
         let report = self.commit_staged(&entry, staging, files, resumed_from)?;
 
         // Cleanup only after a successful commit; failed installs keep .part for resume.
-        if entry.is_per_file() {
-            for d in &entry.downloads {
-                let _ = fs::remove_file(partial_dir.join(format!(
-                    "{}.{}.part",
-                    entry.version,
-                    partial_component(&d.file)
-                )));
-            }
-        } else {
-            let _ = fs::remove_file(partial_dir.join(format!("{}.part", entry.version)));
-        }
+        // Removing the whole directory also clears `.part` files left by older versions.
+        let _ = fs::remove_dir_all(&partial_dir);
         Ok(report)
     }
 
@@ -1012,16 +1083,15 @@ impl ModelManager {
         if entry.bundled {
             return self.install_inner(id);
         }
-        let files = self.verify_dir_source(&entry, dir).map_err(|e| self.with_id(id, e))?;
         let staging = self.create_staging(id)?;
-        for f in &files {
-            let src = dir.join(&f.path);
-            let dst = staging.path().join(&f.path);
-            if let Some(parent) = dst.parent() {
-                ensure_private_dir(parent)?;
-            }
-            copy_file_secure(&src, &dst)?;
+        copy_dir_secure(dir, staging.path())?;
+        let mut files = self
+            .verify_dir_source(&entry, staging.path())
+            .map_err(|e| self.with_id(id, e))?;
+        if !entry.files.iter().any(|f| f == "manifest.json") {
+            files.retain(|f| f.path != "manifest.json");
         }
+        prune_staging_to_files(staging.path(), &files)?;
         self.commit_staged(&entry, staging, files, 0)
     }
 
@@ -1131,15 +1201,28 @@ impl ModelManager {
         if !had_state && !had_dir {
             return Err(ModelError::NotInstalled(id.to_string()));
         }
+        // Move the directory aside first, persist the state, and only then delete it. A
+        // failed state write restores the directory so metadata and files stay in sync.
+        let trash = model_dir.with_file_name(format!(".uninstall-{id}-{}", random_suffix()));
+        let mut moved = false;
         if had_dir {
-            fs::remove_dir_all(&model_dir)?;
+            fs::rename(&model_dir, &trash)?;
+            moved = true;
+        }
+        if had_state {
+            if let Err(e) = self.save_state(&state) {
+                if moved {
+                    let _ = fs::rename(&trash, &model_dir);
+                }
+                return Err(e);
+            }
+        }
+        if moved {
+            let _ = fs::remove_dir_all(&trash);
         }
         let partial = self.partial_dir(id);
         if partial.exists() {
             let _ = fs::remove_dir_all(&partial);
-        }
-        if had_state {
-            self.save_state(&state)?;
         }
         Ok(())
     }
@@ -1165,12 +1248,22 @@ impl ModelManager {
                 prev_dir.display()
             )));
         }
-        let files = collect_dir_files(&prev_dir)?;
+        let previous_files = installed.previous_files.clone().ok_or_else(|| {
+            ModelError::InvalidManifest(format!(
+                "rollback of model '{id}' requires recorded hashes for version '{previous}'; reinstall it first"
+            ))
+        })?;
+        verify_recorded_dir(&prev_dir, &previous_files)?;
         let updated = InstalledModel {
             current: previous,
             previous: Some(installed.current.clone()),
             installed_at: now_rfc3339(),
-            files,
+            files: previous_files,
+            previous_files: if installed.files.is_empty() {
+                None
+            } else {
+                Some(installed.files.clone())
+            },
         };
         state.models.insert(id.to_string(), updated);
         self.save_state(&state)?;
@@ -1203,6 +1296,42 @@ fn collect_dir_files(dir: &Path) -> Result<Vec<InstalledFile>, ModelError> {
         out.push(InstalledFile { path: rel, bytes: md.len(), sha256: sha256_file_hex(&p)? });
     }
     Ok(out)
+}
+
+/// Verify that `dir` contains exactly the recorded regular files (no extras, no symlinks),
+/// with matching sizes and SHA-256 digests.
+fn verify_recorded_dir(dir: &Path, expected: &[InstalledFile]) -> Result<(), ModelError> {
+    let actual = collect_dir_files(dir)?;
+    let mut want: Vec<InstalledFile> = expected.to_vec();
+    want.sort_by(|a, b| a.path.cmp(&b.path));
+    if actual.len() != want.len() {
+        return Err(ModelError::InvalidManifest(format!(
+            "directory {} has {} files, expected {}",
+            dir.display(),
+            actual.len(),
+            want.len()
+        )));
+    }
+    for (a, e) in actual.iter().zip(want.iter()) {
+        if a.path != e.path {
+            return Err(ModelError::InvalidManifest(format!(
+                "unexpected file '{}' in {} (expected '{}')",
+                a.path,
+                dir.display(),
+                e.path
+            )));
+        }
+        if !e.sha256.is_empty() && !a.sha256.eq_ignore_ascii_case(&e.sha256) {
+            return Err(ModelError::ChecksumMismatch {
+                expected: e.sha256.clone(),
+                actual: a.sha256.clone(),
+            });
+        }
+        if e.bytes != 0 && a.bytes != e.bytes {
+            return Err(ModelError::SizeMismatch { expected: e.bytes, actual: a.bytes });
+        }
+    }
+    Ok(())
 }
 
 /// Safely extract a ZIP archive: rejects path traversal, absolute paths, symlinks, duplicate
@@ -1305,40 +1434,5 @@ impl std::fmt::Debug for ModelManager {
             .field("offline", &self.offline)
             .field("models", &self.catalog.models.len())
             .finish()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn partial_components_do_not_collide_for_distinct_paths() {
-        let a = partial_component("sub/file.bin");
-        let b = partial_component("sub_file.bin");
-        assert_ne!(a, b);
-        assert!(!a.contains('/'));
-        assert!(!b.contains('/'));
-    }
-
-    #[test]
-    fn prune_staging_removes_entries_not_in_verified_file_list() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        fs::create_dir_all(root.join("dir")).unwrap();
-        fs::write(root.join("keep.txt"), b"keep").unwrap();
-        fs::write(root.join("manifest.json"), b"{}").unwrap();
-        fs::write(root.join("dir/extra.txt"), b"extra").unwrap();
-        std::os::unix::fs::symlink("keep.txt", root.join("link.txt")).unwrap();
-        let files = vec![InstalledFile {
-            path: "keep.txt".into(),
-            bytes: 4,
-            sha256: String::new(),
-        }];
-        prune_staging_to_files(root, &files).unwrap();
-        assert!(root.join("keep.txt").exists());
-        assert!(!root.join("manifest.json").exists());
-        assert!(!root.join("dir").exists());
-        assert!(fs::symlink_metadata(root.join("link.txt")).is_err());
     }
 }

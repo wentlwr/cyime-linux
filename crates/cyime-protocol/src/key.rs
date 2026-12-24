@@ -449,9 +449,3 @@ pub const VOICE_HOLD_CANDIDATES: &[&str] = &[
     "F11",
     "F12",
 ];
-
-/// Compatibility alias used by callers that referred to the earlier field spelling.
-#[allow(dead_code)]
-pub fn key_event_mods_are_empty(m: Modifiers) -> bool {
-    m.0 == 0
-}

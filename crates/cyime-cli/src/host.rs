@@ -134,6 +134,14 @@ impl AsrBackend for HostSpeechBackend {
         }
     }
 
+    fn unload(&mut self) {
+        match self {
+            HostSpeechBackend::Fixture(b) => b.unload(),
+            #[cfg(feature = "sherpa")]
+            HostSpeechBackend::Sherpa(b) => b.unload(),
+        }
+    }
+
     fn begin_session(&mut self, config: &SessionConfig) -> Result<(), BackendError> {
         match self {
             HostSpeechBackend::Fixture(b) => b.begin_session(config),
@@ -313,8 +321,6 @@ pub struct EngineHost {
     paths: XdgPaths,
     config_store: ConfigStore,
     engine: Engine,
-    #[allow(dead_code)]
-    models: Option<ModelManager>,
     backup: BackupManager,
     speech: SpeechWorker<HostSpeechBackend>,
     next_session: u64,
@@ -323,8 +329,6 @@ pub struct EngineHost {
     started: Instant,
     shutdown: Arc<AtomicBool>,
     offline: bool,
-    #[allow(dead_code)]
-    model_catalog_error: Option<String>,
 }
 
 impl EngineHost {
@@ -341,11 +345,12 @@ impl EngineHost {
         let _ = paths.ensure_dirs();
         let config_store = ConfigStore::new(paths.clone());
         let config = config_store.load();
+        if config_store.needs_save() {
+            if let Err(e) = config_store.save(&config) {
+                eprintln!("warning: failed to persist migrated config: {e}");
+            }
+        }
         let engine = Engine::with_dicts(config);
-        let (models, model_catalog_error) = match build_model_manager(&paths, offline) {
-            Ok(m) => (Some(m), None),
-            Err(e) => (None, Some(e)),
-        };
         let backup = BackupManager::new(paths.clone());
         let fixture_text = std::env::var("CYIME_FIXTURE_TEXT").ok().filter(|t| !t.is_empty());
         let backend = select_speech_backend(force_fixture, fixture_text.as_deref());
@@ -353,7 +358,6 @@ impl EngineHost {
             paths,
             config_store,
             engine,
-            models,
             backup,
             speech: SpeechWorker::new(backend),
             next_session: 1,
@@ -362,7 +366,6 @@ impl EngineHost {
             started: Instant::now(),
             shutdown: Arc::new(AtomicBool::new(false)),
             offline,
-            model_catalog_error,
         }
     }
 
@@ -468,10 +471,22 @@ impl EngineHost {
     }
 
     /// Append new events to a session queue and return everything not yet delivered.
-    fn take_speech_events(&mut self, session_id: u64, events: Vec<SpeechEvent>) -> Vec<SpeechEvent> {
+    fn queue_speech_events(&mut self, session_id: u64, events: Vec<SpeechEvent>) {
+        const MAX_QUEUED_EVENTS: usize = 1024;
+        if events.is_empty() {
+            return;
+        }
         let entry = self.session_events.entry(session_id).or_default();
         entry.extend(events);
-        let out = std::mem::take(entry);
+        if entry.len() > MAX_QUEUED_EVENTS {
+            let excess = entry.len() - MAX_QUEUED_EVENTS;
+            entry.drain(..excess);
+        }
+    }
+
+    fn take_speech_events(&mut self, session_id: u64, events: Vec<SpeechEvent>) -> Vec<SpeechEvent> {
+        let mut out = self.session_events.remove(&session_id).unwrap_or_default();
+        out.extend(events);
         let finished = out.iter().any(|e| match e {
             SpeechEvent::SessionState { state, .. } => matches!(
                 state,
@@ -484,16 +499,6 @@ impl EngineHost {
             self.active_sessions.remove(&session_id);
         }
         out
-    }
-
-    #[allow(dead_code)]
-    fn model_manager_mut(&mut self) -> Result<&mut ModelManager, String> {
-        self.models.as_mut().ok_or_else(|| {
-            format!(
-                "model catalog unavailable: {}",
-                self.model_catalog_error.clone().unwrap_or_else(|| "unknown error".into())
-            )
-        })
     }
 
     fn default_backup_path(&self, ext: &str) -> PathBuf {
@@ -652,7 +657,7 @@ impl ControlHandler for EngineHost {
                 }
                 if let Some(previous) = self.speech.active_session_id() {
                     let events = self.speech.handle(SpeechRequest::Cancel { session_id: previous });
-                    self.session_events.entry(previous).or_default().extend(events);
+                    self.queue_speech_events(previous, events);
                     self.active_sessions.remove(&previous);
                 }
                 let cfg = self.engine.config().speech.clone();
@@ -679,10 +684,9 @@ impl ControlHandler for EngineHost {
                     channels,
                     language: language.unwrap_or_else(|| cfg.language.clone()),
                 }));
-                self.session_events.insert(session_id, Vec::new());
                 self.active_sessions.insert(session_id);
                 // Start events stay queued for the first poll/chunk.
-                self.session_events.entry(session_id).or_default().extend(events);
+                self.queue_speech_events(session_id, events);
                 Self::ok(ControlSuccess::DictationStarted(DictationStartResult {
                     session_id,
                     sample_rate,
@@ -703,7 +707,7 @@ impl ControlHandler for EngineHost {
                     ),
                     _ => false,
                 });
-                self.session_events.entry(session_id).or_default().extend(events);
+                self.queue_speech_events(session_id, events);
                 if finished {
                     self.active_sessions.remove(&session_id);
                 }

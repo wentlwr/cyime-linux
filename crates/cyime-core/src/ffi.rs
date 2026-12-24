@@ -3,6 +3,11 @@ use cyime_protocol::{CommandEnvelope, Config, EngineReply, KeyEvent, UiCommand};
 use serde_json::{json, Value};
 use std::ffi::{c_char, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::Mutex;
+
+pub struct EngineHandle {
+    inner: Mutex<Engine>,
+}
 
 fn cstr_to_str<'a>(ptr: *const c_char) -> Option<&'a str> {
     if ptr.is_null() {
@@ -32,7 +37,7 @@ fn reply_json(reply: &EngineReply) -> String {
     serde_json::to_string(reply).unwrap_or_else(|e| json!({ "error": e.to_string() }).to_string())
 }
 
-fn with_engine<F>(engine: *mut Engine, f: F) -> Option<String>
+fn with_engine<F>(engine: *mut EngineHandle, f: F) -> Option<String>
 where
     F: FnOnce(&mut Engine) -> String,
 {
@@ -40,12 +45,16 @@ where
         return None;
     }
     // SAFETY: the pointer must come from cyime_engine_new and remain alive; callers own it.
-    let engine = unsafe { &mut *engine };
-    Some(f(engine))
+    let handle = unsafe { &*engine };
+    let mut guard = handle.inner.lock().unwrap_or_else(|e| e.into_inner());
+    Some(f(&mut guard))
 }
 
 #[no_mangle]
-pub extern "C" fn cyime_engine_new(config_json: *const c_char, schema: *const c_char) -> *mut Engine {
+pub extern "C" fn cyime_engine_new(
+    config_json: *const c_char,
+    schema: *const c_char,
+) -> *mut EngineHandle {
     let result = catch_unwind(AssertUnwindSafe(|| {
         let mut config = match cstr_to_str(config_json) {
             Some(text) if !text.trim().is_empty() => match serde_json::from_str::<Config>(text) {
@@ -62,7 +71,9 @@ pub extern "C" fn cyime_engine_new(config_json: *const c_char, schema: *const c_
         if requested_schema.is_some() && !engine.snapshot().rime_ready {
             return std::ptr::null_mut();
         }
-        Box::into_raw(Box::new(engine))
+        Box::into_raw(Box::new(EngineHandle {
+            inner: Mutex::new(engine),
+        }))
     }));
     result.unwrap_or(std::ptr::null_mut())
 }
@@ -75,7 +86,7 @@ pub extern "C" fn cyime_engine_preload() {
 }
 
 #[no_mangle]
-pub extern "C" fn cyime_engine_free(engine: *mut Engine) {
+pub extern "C" fn cyime_engine_free(engine: *mut EngineHandle) {
     if engine.is_null() {
         return;
     }
@@ -89,7 +100,7 @@ pub extern "C" fn cyime_engine_free(engine: *mut Engine) {
 
 #[no_mangle]
 pub extern "C" fn cyime_engine_command_json(
-    engine: *mut Engine,
+    engine: *mut EngineHandle,
     cmd_json: *const c_char,
 ) -> *mut c_char {
     let result = catch_unwind(AssertUnwindSafe(|| {
@@ -116,7 +127,7 @@ pub extern "C" fn cyime_engine_command_json(
 
 #[no_mangle]
 pub extern "C" fn cyime_engine_key_json(
-    engine: *mut Engine,
+    engine: *mut EngineHandle,
     key_json: *const c_char,
 ) -> *mut c_char {
     let result = catch_unwind(AssertUnwindSafe(|| {
@@ -142,7 +153,7 @@ pub extern "C" fn cyime_engine_key_json(
 }
 
 #[no_mangle]
-pub extern "C" fn cyime_engine_snapshot_json(engine: *mut Engine) -> *mut c_char {
+pub extern "C" fn cyime_engine_snapshot_json(engine: *mut EngineHandle) -> *mut c_char {
     let result = catch_unwind(AssertUnwindSafe(|| {
         let Some(out) = with_engine(engine, |engine| {
             serde_json::to_string(&engine.snapshot())
@@ -165,7 +176,7 @@ fn reply_with_ok(reply: &EngineReply, ok: bool) -> String {
 
 #[no_mangle]
 pub extern "C" fn cyime_engine_set_schema(
-    engine: *mut Engine,
+    engine: *mut EngineHandle,
     schema: *const c_char,
 ) -> *mut c_char {
     let result = catch_unwind(AssertUnwindSafe(|| {
@@ -185,7 +196,7 @@ pub extern "C" fn cyime_engine_set_schema(
 
 #[no_mangle]
 pub extern "C" fn cyime_engine_reload_config(
-    engine: *mut Engine,
+    engine: *mut EngineHandle,
     config_json: *const c_char,
 ) -> *mut c_char {
     let result = catch_unwind(AssertUnwindSafe(|| {
@@ -212,7 +223,7 @@ pub extern "C" fn cyime_engine_reload_config(
 }
 
 #[no_mangle]
-pub extern "C" fn cyime_engine_stats_json(engine: *mut Engine) -> *mut c_char {
+pub extern "C" fn cyime_engine_stats_json(engine: *mut EngineHandle) -> *mut c_char {
     let result = catch_unwind(AssertUnwindSafe(|| {
         let Some(out) = with_engine(engine, |engine| {
             serde_json::to_string(&engine.stats())

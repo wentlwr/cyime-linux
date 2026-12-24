@@ -24,7 +24,11 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --source) MODE="source" ;;
         --list) LIST_ONLY=1 ;;
-        --root) ROOT="$2"; shift ;;
+        --root)
+            [ $# -ge 2 ] || { echo "check-layout: --root 需要一个目录参数" >&2; exit 2; }
+            ROOT="$2"
+            shift
+            ;;
         -h|--help)
             sed -n '2,16p' "$0"
             exit 0

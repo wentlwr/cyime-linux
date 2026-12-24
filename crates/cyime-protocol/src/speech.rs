@@ -126,18 +126,68 @@ impl PartialEq for SpeechEvent {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (
+                SpeechEvent::ModelState {
+                    loaded: l1,
+                    backend: b1,
+                    model_dir: d1,
+                    message: m1,
+                },
+                SpeechEvent::ModelState {
+                    loaded: l2,
+                    backend: b2,
+                    model_dir: d2,
+                    message: m2,
+                },
+            ) => l1 == l2 && b1 == b2 && d1 == d2 && m1 == m2,
+            (
+                SpeechEvent::SessionState {
+                    session_id: a,
+                    state: s1,
+                },
+                SpeechEvent::SessionState {
+                    session_id: b,
+                    state: s2,
+                },
+            ) => a == b && s1 == s2,
+            (
+                SpeechEvent::Partial { session_id: a, text: t1 },
+                SpeechEvent::Partial { session_id: b, text: t2 },
+            ) => a == b && t1 == t2,
+            (
+                SpeechEvent::Final {
+                    session_id: a,
+                    text: t1,
+                    mode: m1,
+                    duration_ms: du1,
+                    latency_ms: la1,
+                    engine: e1,
+                },
+                SpeechEvent::Final {
+                    session_id: b,
+                    text: t2,
+                    mode: m2,
+                    duration_ms: du2,
+                    latency_ms: la2,
+                    engine: e2,
+                },
+            ) => a == b && t1 == t2 && m1 == m2 && du1 == du2 && la1 == la2 && e1 == e2,
+            (
                 SpeechEvent::Level { session_id: a, rms: x },
                 SpeechEvent::Level { session_id: b, rms: y },
             ) => a == b && x.to_bits() == y.to_bits(),
-            _ => {
-                let Ok(a) = serde_json::to_value(self) else {
-                    return false;
-                };
-                let Ok(b) = serde_json::to_value(other) else {
-                    return false;
-                };
-                a == b
-            }
+            (
+                SpeechEvent::Error {
+                    session_id: a,
+                    code: c1,
+                    message: m1,
+                },
+                SpeechEvent::Error {
+                    session_id: b,
+                    code: c2,
+                    message: m2,
+                },
+            ) => a == b && c1 == c2 && m1 == m2,
+            _ => false,
         }
     }
 }

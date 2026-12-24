@@ -101,7 +101,7 @@ std::string controlSocketPath() {
             if (stateHome.empty()) {
                 std::string home2 = envPath("HOME");
                 if (home2.empty()) {
-                    home2 = "/tmp";
+                    return std::string();
                 }
                 stateHome = home2 + "/.local/state";
             }
@@ -415,9 +415,18 @@ ControlReply ControlClient::getConfig(int timeoutMs, const std::atomic<bool> *ca
 
 ControlReply ControlClient::dictationStart(const std::string &mode, const std::string &language,
                                            int timeoutMs, const std::atomic<bool> *cancel) {
-    return request("{\"type\":\"dictation_start\",\"mode\":\"" + mode + "\",\"language\":\"" +
-                       language + "\"}",
-                   timeoutMs, cancel);
+    json_object *root = json_object_new_object();
+    if (!root) {
+        ControlReply reply;
+        reply.errMessage = "out of memory";
+        return reply;
+    }
+    json_object_object_add(root, "type", json_object_new_string("dictation_start"));
+    json_object_object_add(root, "mode", json_object_new_string(mode.c_str()));
+    json_object_object_add(root, "language", json_object_new_string(language.c_str()));
+    const std::string body = json_object_to_json_string_ext(root, JSON_C_TO_STRING_PLAIN);
+    json_object_put(root);
+    return request(body, timeoutMs, cancel);
 }
 
 ControlReply ControlClient::dictationChunk(uint64_t sessionId, const std::string &pcmS16leBase64,

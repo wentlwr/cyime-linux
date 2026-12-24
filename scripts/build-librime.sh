@@ -4,7 +4,7 @@
 # Usage:
 #   scripts/build-librime.sh                 # clone pinned tag + build + install
 #   LIBRIME_REF=1.11.2 PREFIX=/opt/librime scripts/build-librime.sh
-#   CYIME_LIBRIME_SOURCE_DIR=native/librime scripts/build-librime.sh
+#   CYIME_LIBRIME_SOURCE_DIR=/path/to/librime scripts/build-librime.sh
 #
 # After a successful build:
 #   export CYIME_LIBRIME_DIR="$PREFIX"
@@ -26,7 +26,7 @@ SRC_DIR="${CYIME_LIBRIME_SOURCE_DIR:-${ROOT_DIR}/target-work/librime-src}"
 
 # Pinned librime release. The wrapper in native/cyime-native/librime only uses
 # the stable RimeApi (schema, key processing, context/candidates, commit,
-# candidate list, options), so stock librime works without patches.
+# candidate list, options), so stock librime works without local patch files.
 LIBRIME_REPO="${LIBRIME_REPO:-https://github.com/rime/librime.git}"
 LIBRIME_REF="${LIBRIME_REF:-1.11.2}"
 
@@ -63,8 +63,11 @@ clone_pinned() {
   local repo="$1" ref="$2" dest="$3"
   if [ -d "$dest/.git" ]; then
     log "updating $dest (ref $ref)"
-    git -C "$dest" fetch --depth 1 origin "$ref" || git -C "$dest" fetch origin
-    git -C "$dest" checkout --detach FETCH_HEAD 2>/dev/null || git -C "$dest" checkout --detach "$ref"
+    if ! git -C "$dest" fetch --depth 1 origin "$ref"; then
+      log "failed to fetch pinned ref $ref from $repo"
+      exit 1
+    fi
+    git -C "$dest" checkout --detach FETCH_HEAD
   else
     if [ -e "$dest" ]; then
       if [ -d "$dest" ] && [ -z "$(ls -A "$dest" 2>/dev/null)" ]; then

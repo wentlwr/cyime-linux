@@ -39,8 +39,6 @@ pub const SENTENCE_RESCORE_SCHEMAS: &[&str] = &[
 
 pub fn schema_allows_sentence_rescore(schema_id: &str, schema_kind: SchemaKind) -> bool {
     matches!(schema_kind, SchemaKind::FullPinyin | SchemaKind::DoublePinyin)
-        && !schema_id.starts_with("t9")
-        && !schema_id.contains("bopomofo")
-        && !schema_id.contains("zhuyin")
+        && SENTENCE_RESCORE_SCHEMAS.contains(&schema_id)
 }
 

@@ -551,15 +551,28 @@ mod imp {
             let before_input = self.input.clone();
             let before_preedit = self.preedit.clone();
             let before_len = self.candidates.len();
+            let before_candidates: Vec<(String, Option<String>)> = self
+                .candidates
+                .iter()
+                .map(|c| (c.text.clone(), c.comment.clone()))
+                .collect();
             let mut ptr: *mut c_char = ptr::null_mut();
             let status = unsafe {
                 cyime_rime_session_process_key(self.session, keyval, mask, &mut ptr)
             };
             match self.take_snapshot(ptr) {
                 Ok(commit) => {
+                    let candidates_changed = self.candidates.len() != before_len
+                        || self
+                            .candidates
+                            .iter()
+                            .zip(before_candidates.iter())
+                            .any(|(c, (text, comment))| {
+                                c.text != *text || c.comment != *comment
+                            });
                     let changed = self.input != before_input
                         || self.preedit != before_preedit
-                        || self.candidates.len() != before_len
+                        || candidates_changed
                         || commit.is_some();
                     BackendReply {
                         consumed: status == 1,

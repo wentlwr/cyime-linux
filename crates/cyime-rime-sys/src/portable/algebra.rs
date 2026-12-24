@@ -586,6 +586,10 @@ pub fn split_parts(text: &str, delimiter: &str) -> Vec<String> {
     if text.is_empty() {
         return parts;
     }
+    if delimiter.is_empty() {
+        parts.push(text.to_string());
+        return parts;
+    }
     let mut start = 0usize;
     loop {
         match text[start..].find(delimiter) {
