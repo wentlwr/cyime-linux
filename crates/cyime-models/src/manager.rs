@@ -1,7 +1,7 @@
 //! Model manager: resumable verified downloads, transactional installation,
 //! verification, uninstall and rollback.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -127,6 +127,53 @@ fn safe_relative(path: &str) -> bool {
         && !path.contains('\\')
         && !path.contains('\0')
         && path.split('/').all(|s| !s.is_empty() && s != "." && s != "..")
+}
+
+fn partial_component(file: &str) -> String {
+    let safe: String = file
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+        .take(24)
+        .collect();
+    let digest = Sha256::digest(file.as_bytes());
+    if safe.is_empty() {
+        format!("{digest:x}")
+    } else {
+        format!("{safe}-{digest:x}")
+    }
+}
+
+fn prune_staging_dir(root: &Path, dir: &Path, keep: &BTreeSet<String>) -> io::Result<bool> {
+    let mut empty = true;
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        let md = fs::symlink_metadata(&path)?;
+        if md.file_type().is_dir() {
+            if prune_staging_dir(root, &path, keep)? {
+                fs::remove_dir(&path)?;
+            } else {
+                empty = false;
+            }
+        } else {
+            let rel = path
+                .strip_prefix(root)
+                .map_err(|_| io::Error::other("staging path outside root"))?
+                .to_string_lossy()
+                .replace('\\', "/");
+            if md.file_type().is_file() && keep.contains(&rel) {
+                empty = false;
+            } else {
+                fs::remove_file(&path)?;
+            }
+        }
+    }
+    Ok(empty)
+}
+
+fn prune_staging_to_files(root: &Path, files: &[InstalledFile]) -> io::Result<()> {
+    let keep: BTreeSet<String> = files.iter().map(|f| f.path.clone()).collect();
+    prune_staging_dir(root, root, &keep)?;
+    Ok(())
 }
 
 fn check_safe_id(id: &str) -> Result<(), ModelError> {
@@ -867,8 +914,11 @@ impl ModelManager {
 
         if entry.is_per_file() {
             for d in &entry.downloads {
-                let safe = d.file.replace('/', "_");
-                let part = partial_dir.join(format!("{}.{}.part", entry.version, safe));
+                let part = partial_dir.join(format!(
+                    "{}.{}.part",
+                    entry.version,
+                    partial_component(&d.file)
+                ));
                 let resumed = self
                     .fetch_from_urls(&d.all_urls(), &part, d.size_bytes, &d.sha256)
                     .map_err(|e| self.with_id(&entry.id, e))?;
@@ -886,8 +936,11 @@ impl ModelManager {
         let staging = self.create_staging(id)?;
         if entry.is_per_file() {
             for d in &entry.downloads {
-                let safe = d.file.replace('/', "_");
-                let part = partial_dir.join(format!("{}.{}.part", entry.version, safe));
+                let part = partial_dir.join(format!(
+                    "{}.{}.part",
+                    entry.version,
+                    partial_component(&d.file)
+                ));
                 let dst = staging.path().join(&d.file);
                 if let Some(parent) = dst.parent() {
                     ensure_private_dir(parent)?;
@@ -911,22 +964,25 @@ impl ModelManager {
             }
         }
 
-        let files = self
+        let mut files = self
             .verify_dir_source(&entry, staging.path())
             .map_err(|e| self.with_id(&entry.id, e))?;
         // A manifest.json is only an installation input, never part of the installed tree.
-        let manifest_copy = staging.path().join("manifest.json");
-        if manifest_copy.exists() && !entry.files.iter().any(|f| f == "manifest.json") {
-            let _ = fs::remove_file(&manifest_copy);
+        if !entry.files.iter().any(|f| f == "manifest.json") {
+            files.retain(|f| f.path != "manifest.json");
         }
+        prune_staging_to_files(staging.path(), &files)?;
 
         let report = self.commit_staged(&entry, staging, files, resumed_from)?;
 
         // Cleanup only after a successful commit; failed installs keep .part for resume.
         if entry.is_per_file() {
             for d in &entry.downloads {
-                let safe = d.file.replace('/', "_");
-                let _ = fs::remove_file(partial_dir.join(format!("{}.{}.part", entry.version, safe)));
+                let _ = fs::remove_file(partial_dir.join(format!(
+                    "{}.{}.part",
+                    entry.version,
+                    partial_component(&d.file)
+                )));
             }
         } else {
             let _ = fs::remove_file(partial_dir.join(format!("{}.part", entry.version)));
@@ -1249,5 +1305,40 @@ impl std::fmt::Debug for ModelManager {
             .field("offline", &self.offline)
             .field("models", &self.catalog.models.len())
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_components_do_not_collide_for_distinct_paths() {
+        let a = partial_component("sub/file.bin");
+        let b = partial_component("sub_file.bin");
+        assert_ne!(a, b);
+        assert!(!a.contains('/'));
+        assert!(!b.contains('/'));
+    }
+
+    #[test]
+    fn prune_staging_removes_entries_not_in_verified_file_list() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir_all(root.join("dir")).unwrap();
+        fs::write(root.join("keep.txt"), b"keep").unwrap();
+        fs::write(root.join("manifest.json"), b"{}").unwrap();
+        fs::write(root.join("dir/extra.txt"), b"extra").unwrap();
+        std::os::unix::fs::symlink("keep.txt", root.join("link.txt")).unwrap();
+        let files = vec![InstalledFile {
+            path: "keep.txt".into(),
+            bytes: 4,
+            sha256: String::new(),
+        }];
+        prune_staging_to_files(root, &files).unwrap();
+        assert!(root.join("keep.txt").exists());
+        assert!(!root.join("manifest.json").exists());
+        assert!(!root.join("dir").exists());
+        assert!(fs::symlink_metadata(root.join("link.txt")).is_err());
     }
 }

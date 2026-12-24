@@ -180,7 +180,7 @@ fcitx::CyimeUI::CyimeUI(fcitx::AddonManager *manager)
 
 fcitx::CyimeUI::~CyimeUI() {
     for (QQuickView *view : {barView_.get(), extendedView_.get(),
-                             dictationView_.get()}) {
+                             dictationView_.get(), symbolView_.get()}) {
         if (view) {
             view->hide();
         }
@@ -535,9 +535,6 @@ void fcitx::CyimeUI::loadThemeData() {
 }
 
 bool fcitx::CyimeUI::reloadThemeFromConfigIfChanged() {
-    if (!themeConfigWatchEnabled_) {
-        return false;
-    }
     const QFileInfo info(cyime_ui::configFilePath());
     const bool exists = info.exists();
     const qint64 mtime = exists ? info.lastModified().toMSecsSinceEpoch() : -1;
@@ -546,10 +543,21 @@ bool fcitx::CyimeUI::reloadThemeFromConfigIfChanged() {
         mtime == themeConfigMtimeMs_ && size == themeConfigSize_) {
         return false;
     }
+    const bool configChanged = themeConfigStampValid_;
     themeConfigStampValid_ = true;
     themeConfigExists_ = exists;
     themeConfigMtimeMs_ = mtime;
     themeConfigSize_ = size;
+    if (configChanged) {
+        symbolDataLoaded_ = false;
+        symbolGroups_.clear();
+        if (symbolPanelActive_) {
+            ensureSymbolData();
+        }
+    }
+    if (!themeConfigWatchEnabled_) {
+        return false;
+    }
     QString requested;
     if (exists) {
         requested = cyime_ui::configuredThemeFromFile();
@@ -724,9 +732,7 @@ void fcitx::CyimeUI::refreshPanel(fcitx::InputContext *ic) {
     setItemProperty(barRoot_, "hasNext", hasNext);
     setItemProperty(barRoot_, "currentPage", currentPage);
     setItemProperty(barRoot_, "totalPages", totalPages);
-    setItemProperty(barRoot_, "symbolActive",
-                    symbolPanelActive_ || preedit == QStringLiteral("符号") ||
-                        preedit.startsWith(QStringLiteral("符号 ·")));
+    setItemProperty(barRoot_, "symbolActive", symbolPanelActive_);
 
     if (extendedRoot_ && extendedActive_) {
         const QVariantList all = buildAllCandidates(list);
@@ -937,6 +943,10 @@ void fcitx::CyimeUI::onPageRequested(bool next) {
     }
     ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel, true);
     refreshPanel(ic);
+}
+
+void fcitx::CyimeUI::hideSymbolPanel() {
+    hideSymbolPanelInternal();
 }
 
 void fcitx::CyimeUI::onSymbolRequested() {

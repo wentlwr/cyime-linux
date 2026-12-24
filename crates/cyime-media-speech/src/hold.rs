@@ -39,7 +39,7 @@ pub struct HoldConfig {
 impl Default for HoldConfig {
     fn default() -> Self {
         HoldConfig {
-            threshold_ms: 320,
+            threshold_ms: 1000,
             final_timeout_ms: 3000,
             trigger_code: KEY_RIGHT_CTRL,
             cancel_code: KEY_ESCAPE,
@@ -104,6 +104,7 @@ pub struct HoldToTalk {
     context_id: u64,
     revision: u64,
     trigger_down: bool,
+    trigger_passed: bool,
     cancel_swallowed: bool,
 }
 
@@ -115,6 +116,7 @@ impl HoldToTalk {
             context_id: 0,
             revision: 0,
             trigger_down: false,
+            trigger_passed: false,
             cancel_swallowed: false,
         }
     }
@@ -159,10 +161,18 @@ impl HoldToTalk {
                     match self.config.mode {
                         HoldMode::PushToTalk => {
                             self.trigger_down = true;
+                            self.trigger_passed = true;
                             self.state = HoldState::Pending {
                                 code,
                                 down_ts: ts_ms,
                             };
+                            // Let the key reach the application immediately; it keeps its
+                            // normal function during the first second of the hold.
+                            out.push(HoldAction::PassthroughKey(KeyEvent {
+                                code,
+                                pressed: true,
+                                ts_ms,
+                            }));
                         }
                         HoldMode::Toggle => {
                             if !self.trigger_down {
@@ -190,16 +200,19 @@ impl HoldToTalk {
                     }));
                 }
             }
-            HoldState::Pending {
-                code: pending_code, ..
-            } => {
+            HoldState::Pending { .. } => {
                 if code == self.config.cancel_code {
                     self.cancel_swallowed = true;
                     self.cancel_current(out);
-                } else if code == pending_code {
-                    // Auto-repeat while waiting for the threshold: swallow.
+                } else {
+                    // The trigger (including auto-repeat) and every other key keep working
+                    // until the threshold is reached.
+                    out.push(HoldAction::PassthroughKey(KeyEvent {
+                        code,
+                        pressed: true,
+                        ts_ms,
+                    }));
                 }
-                // Other keys while holding the trigger are swallowed.
             }
             HoldState::Active {
                 context_id,
@@ -241,6 +254,14 @@ impl HoldToTalk {
             HoldState::Idle => {
                 if code == self.config.trigger_code {
                     self.trigger_down = false;
+                    if self.trigger_passed {
+                        self.trigger_passed = false;
+                        out.push(HoldAction::PassthroughKey(KeyEvent {
+                            code,
+                            pressed: false,
+                            ts_ms,
+                        }));
+                    }
                 } else if code == self.config.cancel_code && self.cancel_swallowed {
                     // The escape keydown was consumed as a cancel; swallow its release too.
                     self.cancel_swallowed = false;
@@ -259,6 +280,14 @@ impl HoldToTalk {
                 if code == pending_code {
                     self.trigger_down = false;
                     let elapsed = ts_ms.saturating_sub(down_ts);
+                    self.trigger_passed = false;
+                    // The press was forwarded when it arrived; only the matching release
+                    // still needs to reach the application.
+                    out.push(HoldAction::PassthroughKey(KeyEvent {
+                        code: pending_code,
+                        pressed: false,
+                        ts_ms,
+                    }));
                     if elapsed >= self.config.threshold_ms {
                         // Threshold crossed before a timer tick arrived: start then stop.
                         let (context_id, revision) = (self.context_id, self.revision);
@@ -273,19 +302,14 @@ impl HoldToTalk {
                             stop_ts: ts_ms,
                         };
                     } else {
-                        // Short press: forward the key unchanged (down + up).
-                        out.push(HoldAction::PassthroughKey(KeyEvent {
-                            code: pending_code,
-                            pressed: true,
-                            ts_ms: down_ts,
-                        }));
-                        out.push(HoldAction::PassthroughKey(KeyEvent {
-                            code: pending_code,
-                            pressed: false,
-                            ts_ms,
-                        }));
                         self.state = HoldState::Idle;
                     }
+                } else {
+                    out.push(HoldAction::PassthroughKey(KeyEvent {
+                        code,
+                        pressed: false,
+                        ts_ms,
+                    }));
                 }
             }
             HoldState::Active {
@@ -295,6 +319,14 @@ impl HoldToTalk {
                 if code == self.config.trigger_code {
                     self.trigger_down = false;
                     if self.config.mode == HoldMode::PushToTalk {
+                        if self.trigger_passed {
+                            self.trigger_passed = false;
+                            out.push(HoldAction::PassthroughKey(KeyEvent {
+                                code,
+                                pressed: false,
+                                ts_ms,
+                            }));
+                        }
                         out.push(HoldAction::StopSession);
                         self.state = HoldState::WaitingFinal {
                             context_id,
@@ -405,5 +437,142 @@ impl HoldToTalk {
             }
             HoldState::Idle | HoldState::Active { .. } => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CTRL: KeyCode = KEY_RIGHT_CTRL;
+    const C: KeyCode = 0x63;
+
+    fn passthrough(code: KeyCode, pressed: bool, ts_ms: u64) -> HoldAction {
+        HoldAction::PassthroughKey(KeyEvent {
+            code,
+            pressed,
+            ts_ms,
+        })
+    }
+
+    #[test]
+    fn default_threshold_is_one_second() {
+        assert_eq!(HoldConfig::default().threshold_ms, 1000);
+    }
+
+    #[test]
+    fn short_press_passes_through_at_event_time() {
+        let mut hold = HoldToTalk::new(HoldConfig::default());
+        assert_eq!(
+            hold.handle(HoldInput::KeyDown {
+                code: CTRL,
+                ts_ms: 0
+            }),
+            vec![passthrough(CTRL, true, 0)]
+        );
+        assert_eq!(
+            hold.handle(HoldInput::KeyUp {
+                code: CTRL,
+                ts_ms: 400
+            }),
+            vec![passthrough(CTRL, false, 400)]
+        );
+        assert_eq!(hold.state(), HoldState::Idle);
+        assert!(hold
+            .handle(HoldInput::Timeout { ts_ms: 1200 })
+            .is_empty());
+    }
+
+    #[test]
+    fn chord_keys_pass_through_while_pending() {
+        let mut hold = HoldToTalk::new(HoldConfig::default());
+        hold.handle(HoldInput::KeyDown {
+            code: CTRL,
+            ts_ms: 0,
+        });
+        assert_eq!(
+            hold.handle(HoldInput::KeyDown {
+                code: C,
+                ts_ms: 100
+            }),
+            vec![passthrough(C, true, 100)]
+        );
+        assert_eq!(
+            hold.handle(HoldInput::KeyUp {
+                code: C,
+                ts_ms: 150
+            }),
+            vec![passthrough(C, false, 150)]
+        );
+        assert_eq!(
+            hold.handle(HoldInput::KeyUp {
+                code: CTRL,
+                ts_ms: 200
+            }),
+            vec![passthrough(CTRL, false, 200)]
+        );
+        assert!(hold
+            .handle(HoldInput::Timeout { ts_ms: 1000 })
+            .is_empty());
+    }
+
+    #[test]
+    fn hold_starts_only_after_one_second() {
+        let mut hold = HoldToTalk::new(HoldConfig::default());
+        hold.handle(HoldInput::KeyDown {
+            code: CTRL,
+            ts_ms: 0,
+        });
+        assert!(hold
+            .handle(HoldInput::Timeout { ts_ms: 999 })
+            .is_empty());
+        assert_eq!(
+            hold.handle(HoldInput::Timeout { ts_ms: 1000 }),
+            vec![HoldAction::StartSession {
+                context_id: 0,
+                revision: 0,
+            }]
+        );
+        assert_eq!(
+            hold.handle(HoldInput::KeyUp {
+                code: CTRL,
+                ts_ms: 1300
+            }),
+            vec![
+                passthrough(CTRL, false, 1300),
+                HoldAction::StopSession,
+            ]
+        );
+        assert_eq!(
+            hold.state(),
+            HoldState::WaitingFinal {
+                context_id: 0,
+                revision: 0,
+                stop_ts: 1300,
+            }
+        );
+    }
+
+    #[test]
+    fn release_after_threshold_without_timer_starts_and_stops() {
+        let mut hold = HoldToTalk::new(HoldConfig::default());
+        hold.handle(HoldInput::KeyDown {
+            code: CTRL,
+            ts_ms: 0,
+        });
+        assert_eq!(
+            hold.handle(HoldInput::KeyUp {
+                code: CTRL,
+                ts_ms: 1000
+            }),
+            vec![
+                passthrough(CTRL, false, 1000),
+                HoldAction::StartSession {
+                    context_id: 0,
+                    revision: 0,
+                },
+                HoldAction::StopSession,
+            ]
+        );
     }
 }

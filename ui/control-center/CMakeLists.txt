@@ -51,6 +51,7 @@ qt_add_qml_module(cyime-control-center
         qml/KeyCapture.qml
         qml/FeedbackBar.qml
         qml/CandidatePreview.qml
+        qml/ThemedComboBox.qml
         qml/GeneralPage.qml
         qml/AppearancePage.qml
         qml/KeymapPage.qml

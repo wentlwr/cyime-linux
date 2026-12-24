@@ -34,7 +34,7 @@ int main(int argc, char **argv)
     QVariantMap appInfo;
     appInfo.insert(QStringLiteral("version"), QStringLiteral("1.16.13"));
     appInfo.insert(QStringLiteral("qtVersion"), QString::fromLatin1(qVersion()));
-    appInfo.insert(QStringLiteral("protocolVersion"), 4);
+    appInfo.insert(QStringLiteral("protocolVersion"), 5);
     appInfo.insert(QStringLiteral("sourceDataDir"), QStringLiteral(CYIME_SOURCE_DATA_DIR));
     appInfo.insert(QStringLiteral("mode"), QStringLiteral("daemon+cli"));
     engine.rootContext()->setContextProperty(QStringLiteral("appInfo"), appInfo);

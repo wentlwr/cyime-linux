@@ -8,7 +8,6 @@ use crate::keymap::{
 use crate::punctuation::{is_punct_char, map_char, should_full_width};
 use crate::sentence::SentenceEditor;
 use crate::stats::Counters;
-use crate::symbols::{symbol_book, SymbolHit, SymbolLevel, SymbolSession};
 use cyime_protocol::*;
 use std::collections::HashSet;
 use std::time::Instant;
@@ -111,7 +110,6 @@ pub struct Engine {
     highlight: usize,
     aux: AuxSession,
     editor: Option<SentenceEditor>,
-    symbol: Option<SymbolSession>,
     rescorer: Option<Box<dyn SentenceRescorer>>,
     sentence_model_available: bool,
     last_commit: Option<LastCommit>,
@@ -166,7 +164,6 @@ impl Engine {
             highlight: 0,
             aux: AuxSession::default(),
             editor: None,
-            symbol: None,
             rescorer: None,
             sentence_model_available: false,
             last_commit: None,
@@ -221,64 +218,7 @@ impl Engine {
         self.push_status(level, text)
     }
 
-    fn symbol_snapshot(&self, sym: &SymbolSession) -> EngineSnapshot {
-        let page_size = self.page_size.max(1);
-        let total = sym.hits.len();
-        let page = self.page.min(total.div_ceil(page_size).max(1) - 1);
-        let candidates = sym
-            .hits
-            .iter()
-            .map(|hit| {
-                let mut c = Candidate::new(symbol_book().hit_text(hit));
-                c.source = CandidateSource::Symbol;
-                if matches!(hit, SymbolHit::Category(_)) {
-                    c.comment = Some("分类".to_string());
-                }
-                c
-            })
-            .collect();
-        let display = sym.display();
-        let mut snap = EngineSnapshot {
-            revision: self.revision,
-            context_id: self.context_id,
-            schema_id: self.schema_id.clone(),
-            schema_name: self.schema_name.clone(),
-            schema_kind: self.schema_kind,
-            ascii_mode: self.ascii_mode,
-            full_width: self.full_width,
-            simplified_chinese: self.simplified_chinese,
-            emoji_enabled: self.emoji_enabled,
-            composing: true,
-            input_code: display.clone(),
-            preedit: Preedit {
-                text: display.clone(),
-                caret: display.chars().count(),
-                style: PreeditStyle::Composition,
-                show_code_in_bar: false,
-            },
-            candidates,
-            highlight: self.highlight,
-            page: PageState {
-                page,
-                page_size,
-                total,
-                has_prev: false,
-                has_next: false,
-            },
-            aux: AuxState::default(),
-            sentence_editor: None,
-            sentence_rescore_allowed: false,
-            rime_ready: self.rime_ready,
-            status_messages: self.status_messages.clone(),
-        };
-        snap.refresh_page_flags();
-        snap
-    }
-
     pub fn snapshot(&self) -> EngineSnapshot {
-        if let Some(sym) = &self.symbol {
-            return self.symbol_snapshot(sym);
-        }
         let composing = self.is_composing();
         let input_code = self
             .literal_input
@@ -393,7 +333,6 @@ impl Engine {
         self.schema_kind = self.backend.schema_kind();
         self.config.schema = self.schema_id.clone();
         self.editor = None;
-        self.symbol = None;
         self.aux.close();
         self.clear_composition_state();
         self.sync_backend_options();
@@ -425,7 +364,7 @@ impl Engine {
     }
 
     pub fn is_composing(&self) -> bool {
-        self.symbol.is_some() || self.literal_input.is_some() || self.backend.is_composing()
+        self.literal_input.is_some() || self.backend.is_composing()
     }
 
     pub fn revision(&self) -> u64 {
@@ -453,7 +392,6 @@ impl Engine {
     fn reset_state_internal(&mut self) {
         self.clear_composition_state();
         self.editor = None;
-        self.symbol = None;
     }
 
     fn sync_backend_options(&mut self) {
@@ -469,7 +407,6 @@ impl Engine {
         self.backend.clear();
         self.candidates.clear();
         self.literal_input = None;
-        self.symbol = None;
         self.page = 0;
         self.highlight = 0;
         self.aux.close();
@@ -494,10 +431,6 @@ impl Engine {
     }
 
     fn refresh_candidates(&mut self, reset_view: bool) {
-        if self.symbol.is_some() {
-            self.refresh_symbol();
-            return;
-        }
         if self.literal_input.is_some() {
             self.candidates.clear();
             self.page = 0;
@@ -749,38 +682,6 @@ impl Engine {
     }
 
     fn select_candidate_at(&mut self, global_index: usize, effects: &mut Vec<EngineEffect>) -> bool {
-        if let Some(sym) = &self.symbol {
-            let Some(hit) = sym.hits.get(global_index).cloned() else {
-                return false;
-            };
-            match hit {
-                SymbolHit::Category(cat) => {
-                    if let Some(sym) = self.symbol.as_mut() {
-                        sym.level = SymbolLevel::Category(cat);
-                        sym.query.clear();
-                        sym.refresh(self.emoji_enabled);
-                    }
-                    self.page = 0;
-                    self.highlight = 0;
-                    return true;
-                }
-                SymbolHit::Entry { .. } => {
-                    let text = symbol_book().hit_text(&hit).to_string();
-                    let input = self.symbol.as_ref().map(|s| s.query.clone()).unwrap_or_default();
-                    self.symbol = None;
-                    self.page = 0;
-                    self.highlight = 0;
-                    self.emit_commit(text.clone(), CommitSource::Symbol, effects);
-                    self.last_commit = Some(LastCommit {
-                        text,
-                        input,
-                        comment: None,
-                        candidates: Vec::new(),
-                    });
-                    return true;
-                }
-            }
-        }
         let Some(cand) = self.candidates.get(global_index).cloned() else {
             return false;
         };
@@ -812,10 +713,7 @@ impl Engine {
     }
 
     fn visible_total(&self) -> usize {
-        self.symbol
-            .as_ref()
-            .map(|s| s.hits.len())
-            .unwrap_or(self.candidates.len())
+        self.candidates.len()
     }
 
     fn page_move(&mut self, delta: i32) {
@@ -840,142 +738,12 @@ impl Engine {
         self.page = (self.highlight / self.page_size.max(1)).min(total.div_ceil(self.page_size.max(1)) - 1);
     }
 
-    fn open_symbol(&mut self) {
-        self.clear_composition_state();
-        self.editor = None;
-        let mut symbol = SymbolSession::new();
-        symbol.refresh(self.emoji_enabled);
-        self.symbol = Some(symbol);
-        self.page = 0;
-        self.highlight = 0;
-    }
-
-    fn close_symbol(&mut self) {
-        self.symbol = None;
-        self.page = 0;
-        self.highlight = 0;
-    }
-
-    fn refresh_symbol(&mut self) {
-        let emoji = self.emoji_enabled;
-        if let Some(sym) = self.symbol.as_mut() {
-            sym.refresh(emoji);
-            let total = sym.hits.len();
-            if total == 0 {
-                self.page = 0;
-                self.highlight = 0;
-            } else {
-                let pages = total.div_ceil(self.page_size.max(1));
-                self.page = self.page.min(pages - 1);
-                self.highlight = self.highlight.min(total - 1);
-            }
-        }
-    }
-
-    fn handle_symbol_key(&mut self, ev: KeyEvent) -> Vec<EngineEffect> {
-        let mut effects = Vec::new();
-        let cmd_mod = has_command_modifier(ev.mods);
-        if bindings_match(&self.keymap.toggle_symbol_panel, &ev)
-            || matches!(ev.code, KeyCode::Named(NamedKey::Escape))
-        {
-            self.close_symbol();
-            return effects;
-        }
-        if bindings_match(&self.keymap.previous_page, &ev) {
-            self.page_move(-1);
-            return effects;
-        }
-        if bindings_match(&self.keymap.next_page, &ev) {
-            self.page_move(1);
-            return effects;
-        }
-        if matches!(
-            ev.code,
-            KeyCode::Named(NamedKey::Up)
-                | KeyCode::Named(NamedKey::Left)
-        ) {
-            self.move_highlight(-1);
-            return effects;
-        }
-        if matches!(
-            ev.code,
-            KeyCode::Named(NamedKey::Down)
-                | KeyCode::Named(NamedKey::Right)
-        ) {
-            self.move_highlight(1);
-            return effects;
-        }
-        if self.config.candidate.digits_select {
-            if let Some(local) = crate::keymap::binding_index(&self.keymap.select_candidate, &ev) {
-                if local < self.page_size {
-                    let global = self.page * self.page_size + local;
-                    self.select_candidate_at(global, &mut effects);
-                }
-                return effects;
-            }
-        }
-        match ev.code {
-            KeyCode::Named(NamedKey::BackSpace) => {
-                let mut close = false;
-                let emoji = self.emoji_enabled;
-                if let Some(sym) = self.symbol.as_mut() {
-                    if !sym.query.is_empty() {
-                        sym.query.pop();
-                        sym.refresh(emoji);
-                    } else if matches!(sym.level, SymbolLevel::Category(_)) {
-                        sym.level = SymbolLevel::Root;
-                        sym.query.clear();
-                        sym.refresh(emoji);
-                    } else {
-                        close = true;
-                    }
-                }
-                if close {
-                    self.close_symbol();
-                } else {
-                    self.page = 0;
-                    self.highlight = 0;
-                    self.refresh_symbol();
-                }
-                effects
-            }
-            KeyCode::Named(NamedKey::Space)
-            | KeyCode::Named(NamedKey::Return)
-            | KeyCode::Named(NamedKey::KPEnter) => {
-                if let Some(total) = self.symbol.as_ref().map(|s| s.hits.len()) {
-                    if total > 0 {
-                        let idx = self.highlight.min(total - 1);
-                        self.select_candidate_at(idx, &mut effects);
-                    }
-                }
-                effects
-            }
-            KeyCode::Char(c) if c != ' ' && !cmd_mod && !c.is_control() => {
-                if c == '`' {
-                    self.close_symbol();
-                    return effects;
-                }
-                let emoji = self.emoji_enabled;
-                if let Some(sym) = self.symbol.as_mut() {
-                    sym.query.push(c.to_ascii_lowercase());
-                    sym.refresh(emoji);
-                }
-                self.page = 0;
-                self.highlight = 0;
-                self.refresh_symbol();
-                effects
-            }
-            _ => effects,
-        }
-    }
-
     fn toggle_ascii(&mut self) {
         self.ascii_mode = !self.ascii_mode;
         self.config.ascii_mode = self.ascii_mode;
         if self.ascii_mode {
             self.clear_composition_state();
             self.editor = None;
-            self.symbol = None;
         }
         self.sync_backend_options();
     }
@@ -1062,9 +830,7 @@ impl Engine {
     }
 
     fn handle_escape(&mut self, effects: &mut Vec<EngineEffect>) {
-        if self.symbol.is_some() {
-            self.close_symbol();
-        } else if self.editor.is_some() {
+        if self.editor.is_some() {
             self.editor = None;
         } else if self.aux.open {
             self.aux.close();
@@ -1116,7 +882,7 @@ impl Engine {
                 self.select_candidate_at(index, &mut effects);
             }
             UiCommand::Page { delta } => {
-                if self.symbol.is_some() || !self.candidates.is_empty() {
+                if !self.candidates.is_empty() {
                     self.page_move(delta);
                 }
             }
@@ -1127,7 +893,7 @@ impl Engine {
                 self.handle_escape(&mut effects);
             }
             UiCommand::MoveCaret { delta } => {
-                if self.symbol.is_some() || self.backend.is_composing() {
+                if self.backend.is_composing() {
                     self.move_highlight(delta);
                 }
             }
@@ -1147,9 +913,6 @@ impl Engine {
                     self.emoji_enabled = !self.emoji_enabled;
                     self.config.emoji_enabled = self.emoji_enabled;
                     self.sync_backend_options();
-                    if self.symbol.is_some() {
-                        self.refresh_symbol();
-                    }
                 }
             },
             UiCommand::SetMode {
@@ -1181,9 +944,6 @@ impl Engine {
                     self.config.emoji_enabled = v;
                 }
                 self.sync_backend_options();
-                if self.symbol.is_some() {
-                    self.refresh_symbol();
-                }
             }
             UiCommand::ForgetCandidate { index } => {
                 self.forget_at(index, &mut effects);
@@ -1218,8 +978,7 @@ impl Engine {
         if ev.repeat {
             let repeat_backspace = ev.code == KeyCode::Named(NamedKey::BackSpace)
                 && !has_command_modifier(ev.mods)
-                && (self.symbol.is_some()
-                    || self.editor.is_some()
+                && (self.editor.is_some()
                     || self.literal_input.is_some()
                     || self.backend.is_composing());
             if !repeat_backspace {
@@ -1229,10 +988,6 @@ impl Engine {
         self.stats.keys_routed += 1;
         let mut effects: Vec<EngineEffect> = Vec::new();
         let char_opt = event_char(&ev);
-
-        if self.symbol.is_some() {
-            return self.handle_symbol_key(ev);
-        }
 
         if self.editor.is_some() {
             let mapped = match ev.code {
@@ -1288,24 +1043,12 @@ impl Engine {
             return effects;
         }
 
-        if bindings_match(&self.keymap.toggle_symbol_panel, &ev) {
-            if self.backend.is_composing() {
-                if !self.candidates.is_empty() {
-                    let idx = self.highlight.min(self.candidates.len() - 1);
-                    self.select_candidate_at(idx, &mut effects);
-                } else {
-                    let _ = self.commit_raw(&mut effects);
-                }
-            }
-            self.open_symbol();
-            return effects;
-        }
-
         let is_backtick = char_opt == Some('`');
         if self.backend.is_composing()
             && self.literal_input.is_none()
             && self.schema_kind == SchemaKind::DoublePinyin
             && is_backtick
+            && !has_command_modifier(ev.mods)
         {
             if self.aux.open {
                 self.aux.close();
@@ -1358,7 +1101,13 @@ impl Engine {
                         return effects;
                     }
                 }
-                if ev.code == KeyCode::Named(NamedKey::KPPeriod)
+                let keypad_period = ev.code == KeyCode::Named(NamedKey::KPPeriod);
+                let main_period = matches!(
+                    ev.code,
+                    KeyCode::Named(NamedKey::Period) | KeyCode::Char('.')
+                );
+                // Keep URL prefixes (e.g. www) in literal input so URLs still type in the bar.
+                if (keypad_period || (main_period && !is_url_prefix(&self.backend.input())))
                     && self.commit_raw_with_suffix(".", &mut effects)
                 {
                     return effects;
@@ -2049,7 +1798,6 @@ mod tests {
     #[test]
     fn sentence_punctuation_keeps_candidate_commit_behavior() {
         for (punct, full) in [
-            ('.', '。'),
             (',', '，'),
             ('?', '？'),
             ('!', '！'),
@@ -2059,7 +1807,7 @@ mod tests {
             ('\\', '、'),
         ] {
             let mut engine = Engine::with_builtin_dicts(flypy_config());
-            type_chars(&mut engine, "nihao");
+            type_chars(&mut engine, "nihk");
             assert!(!engine.snapshot().candidates.is_empty());
             let reply = engine.command(UiCommand::Key(KeyEvent::press(KeyCode::Char(punct))));
             let text: String = reply
@@ -2073,6 +1821,43 @@ mod tests {
             assert!(!text.is_empty(), "{punct:?} did not commit a candidate");
             assert!(text.ends_with(full), "{punct:?} committed {text:?}");
         }
+    }
+
+    #[test]
+    fn main_period_commits_raw_input_like_keypad() {
+        for text in ["nihao", "asdfghjkl"] {
+            for code in [
+                KeyCode::Named(NamedKey::Period),
+                KeyCode::Char('.'),
+                KeyCode::Named(NamedKey::KPPeriod),
+            ] {
+                let mut engine = Engine::with_builtin_dicts(flypy_config());
+                type_chars(&mut engine, text);
+                let reply = engine.command(UiCommand::Key(KeyEvent::press(code)));
+                assert_eq!(
+                    reply.effects,
+                    vec![EngineEffect::Commit {
+                        text: format!("{text}."),
+                        source: CommitSource::RawInput,
+                    }],
+                    "{text} + {code:?}"
+                );
+                assert!(!reply.snapshot.composing);
+                assert!(reply.snapshot.input_code.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn main_period_keeps_url_prefix_literal_input() {
+        let mut engine = Engine::with_builtin_dicts(flypy_config());
+        type_chars(&mut engine, "www");
+        let reply = engine.command(UiCommand::Key(KeyEvent::press(KeyCode::Named(
+            NamedKey::Period,
+        ))));
+        assert!(reply.effects.is_empty(), "{reply:?}");
+        assert!(reply.snapshot.composing);
+        assert_eq!(reply.snapshot.input_code, "www.");
     }
 
     #[test]
@@ -2130,6 +1915,35 @@ mod tests {
             }]
         );
         assert!(!reply.snapshot.composing);
+    }
+
+    #[test]
+    fn ctrl_grave_passes_through_without_toggling_symbol_panel_or_aux() {
+        let ctrl_grave = KeyEvent::press(KeyCode::Named(NamedKey::Grave)).with_mods(Modifiers::CTRL);
+
+        let mut engine = Engine::with_builtin_dicts(Config::default());
+        type_chars(&mut engine, "nihao");
+        let preedit_before = engine.snapshot().preedit.text;
+        let input_before = engine.snapshot().input_code;
+        let reply = engine.command(UiCommand::Key(ctrl_grave.clone()));
+        assert_eq!(reply.effects, vec![EngineEffect::ForwardKey(ctrl_grave.clone())]);
+        assert_eq!(reply.snapshot.preedit.text, preedit_before);
+        assert_eq!(reply.snapshot.input_code, input_before);
+        assert!(reply.snapshot.composing);
+
+        let mut idle = Engine::with_builtin_dicts(Config::default());
+        let reply = idle.command(UiCommand::Key(ctrl_grave.clone()));
+        assert_eq!(reply.effects, vec![EngineEffect::ForwardKey(ctrl_grave.clone())]);
+        assert!(!reply.snapshot.composing);
+        assert!(reply.snapshot.candidates.is_empty());
+
+        let mut flypy = Engine::with_builtin_dicts(flypy_config());
+        type_chars(&mut flypy, "nihao");
+        let input_before = flypy.snapshot().input_code;
+        let reply = flypy.command(UiCommand::Key(ctrl_grave.clone()));
+        assert_eq!(reply.effects, vec![EngineEffect::ForwardKey(ctrl_grave)]);
+        assert_eq!(reply.snapshot.input_code, input_before);
+        assert!(!reply.snapshot.aux.open);
     }
 
     #[test]

@@ -121,7 +121,6 @@ const KEYMAP_KEYS: &[&str] = &[
     "select_candidate",
     "forget_candidate",
     "toggle_sentence_editor",
-    "toggle_symbol_panel",
     "passthrough",
 ];
 const SPEECH_KEYS: &[&str] = &[
@@ -255,10 +254,13 @@ pub fn is_mobile_only_key(key: &str) -> bool {
     MOBILE_ONLY_KEYS.contains(&key)
 }
 
-/// Keys of the removed plugin and clipboard features. Old configs and legacy maps carrying
-/// these keys are dropped during migration instead of being preserved.
+/// Keys of removed features (plugin, clipboard, symbol-panel shortcut). Old configs and legacy
+/// maps carrying these keys are dropped during migration instead of being preserved.
 pub fn is_removed_feature_key(key: &str) -> bool {
-    if key == "backup.include_plugins" || key == "backup_include_plugins" {
+    if key == "backup.include_plugins"
+        || key == "backup_include_plugins"
+        || key == "keymap.toggle_symbol_panel"
+    {
         return true;
     }
     let leaf = key.rsplit('.').next().unwrap_or(key);

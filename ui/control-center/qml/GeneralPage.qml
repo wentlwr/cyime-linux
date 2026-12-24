@@ -116,7 +116,7 @@ ScrollView {
                     color: themeBridge.textColor
                     font.pixelSize: 13
                 }
-                ComboBox {
+                ThemedComboBox {
                     id: schemaCombo
                     Layout.fillWidth: true
                     Layout.maximumWidth: 360
@@ -200,7 +200,7 @@ ScrollView {
                     font.pixelSize: 13
                     Layout.preferredWidth: 140
                 }
-                ComboBox {
+                ThemedComboBox {
                     id: themeCombo
                     Layout.fillWidth: true
                     Layout.maximumWidth: 320
@@ -238,7 +238,7 @@ ScrollView {
                     font.pixelSize: 13
                     Layout.preferredWidth: 140
                 }
-                ComboBox {
+                ThemedComboBox {
                     id: languageCombo
                     Layout.preferredWidth: 320
                     model: ["简体中文", "繁体中文"]
@@ -397,7 +397,7 @@ ScrollView {
                     font.pixelSize: 13
                     Layout.preferredWidth: 140
                 }
-                ComboBox {
+                ThemedComboBox {
                     id: punctuationCombo
                     Layout.preferredWidth: 320
                     textRole: "label"

@@ -118,8 +118,6 @@ pub struct KeymapConfig {
     pub select_candidate: Vec<String>,
     pub forget_candidate: Vec<String>,
     pub toggle_sentence_editor: Vec<String>,
-    /// Shortcut that opens/closes the built-in symbol/emoji panel.
-    pub toggle_symbol_panel: Vec<String>,
     /// Extra keys that always go to the application untouched.
     pub passthrough: Vec<String>,
 }
@@ -134,7 +132,6 @@ impl Default for KeymapConfig {
             select_candidate: vec!["1".into(), "2".into(), "3".into(), "4".into(), "5".into(), "6".into()],
             forget_candidate: vec!["shift+Delete".into()],
             toggle_sentence_editor: vec!["ctrl+Return".into()],
-            toggle_symbol_panel: vec!["ctrl+grave".into()],
             passthrough: Vec::new(),
         }
     }
@@ -148,7 +145,6 @@ impl KeymapConfig {
             ("select_candidate", &self.select_candidate),
             ("forget_candidate", &self.forget_candidate),
             ("toggle_sentence_editor", &self.toggle_sentence_editor),
-            ("toggle_symbol_panel", &self.toggle_symbol_panel),
             ("passthrough", &self.passthrough),
         ] {
             for spec in keys {
@@ -197,7 +193,6 @@ impl KeymapConfigPatch {
                 "select_candidate" => keymap.select_candidate = value.clone(),
                 "forget_candidate" => keymap.forget_candidate = value.clone(),
                 "toggle_sentence_editor" => keymap.toggle_sentence_editor = value.clone(),
-                "toggle_symbol_panel" => keymap.toggle_symbol_panel = value.clone(),
                 "passthrough" => keymap.passthrough = value.clone(),
                 other => return Err(format!("unknown keymap key: {other}")),
             }
@@ -210,7 +205,6 @@ impl KeymapConfigPatch {
                 "select_candidate" => keymap.select_candidate.clear(),
                 "forget_candidate" => keymap.forget_candidate.clear(),
                 "toggle_sentence_editor" => keymap.toggle_sentence_editor.clear(),
-                "toggle_symbol_panel" => keymap.toggle_symbol_panel.clear(),
                 "passthrough" => keymap.passthrough.clear(),
                 other => return Err(format!("unknown keymap key: {other}")),
             }

@@ -30,7 +30,7 @@
 
 namespace {
 
-constexpr int kProtocolVersion = 4;
+constexpr int kProtocolVersion = 5;
 constexpr int kMaxFrameBytes = 32 * 1024 * 1024;
 const char kVersion[] = "1.16.13";
 
@@ -277,7 +277,7 @@ QJsonObject performDaemonRequest(const QString &socketPath, const QJsonObject &r
     }
     if (rc < 0) {
         return controlTransportError(QStringLiteral("transport"),
-                                     QStringLiteral("守护进程未运行（套接字 %1）：%2")
+                                     QStringLiteral("无法连接守护进程（套接字 %1）：%2")
                                          .arg(socketPath, QString::fromLocal8Bit(std::strerror(errno))));
     }
 
@@ -338,20 +338,28 @@ DaemonClient::DaemonClient(QObject *parent)
         request(QJsonObject{{QStringLiteral("type"), QStringLiteral("ping")}}, 3000);
     });
 
+    // 守护进程可能晚于控制中心启动（或在升级后重启），未连接时定时重试，
+    // 避免界面一直停在离线/CLI 回退状态。
+    m_reconnect = new QTimer(this);
+    m_reconnect->setInterval(2000);
+    connect(m_reconnect, &QTimer::timeout, this, [this]() {
+        if (m_connected || m_inRequest) {
+            return;
+        }
+        // A stale or unrelated local process may accept the socket but never answer
+        // the protocol handshake. Keep reconnect attempts bounded on the GUI thread.
+        if (tryConnect(100)) {
+            emit reconnected();
+        }
+    });
+    m_reconnect->start();
+
     connect(m_socket, &QLocalSocket::disconnected, this, [this]() {
         if (!m_connected) {
             return;
         }
-        const bool wasDaemon = m_mode == QLatin1String("daemon");
         markDisconnected(QStringLiteral("守护进程连接已断开"));
         emit errorOccurred(m_lastError);
-        if (wasDaemon) {
-            QTimer::singleShot(300, this, [this]() {
-                if (!m_connected) {
-                    tryConnect();
-                }
-            });
-        }
     });
 }
 
@@ -361,9 +369,9 @@ QString DaemonClient::modeLabel() const
         return QStringLiteral("守护进程已连接");
     }
     if (m_mode == QLatin1String("cli")) {
-        return QStringLiteral("本地 CLI 模式（守护进程未运行）");
+        return QStringLiteral("CLI 回退模式（守护进程未连接）");
     }
-    return QStringLiteral("离线模式（守护进程未运行）");
+    return QStringLiteral("离线模式（守护进程未连接）");
 }
 
 QString DaemonClient::serverHelloInfo() const
@@ -397,6 +405,9 @@ void DaemonClient::markDisconnected(const QString &why)
         m_socket->abort();
     }
     m_mode = cliAvailable() ? QStringLiteral("cli") : QStringLiteral("offline");
+    if (m_reconnect && !m_reconnect->isActive()) {
+        m_reconnect->start();
+    }
     setLastError(why);
     if (was) {
         emit connectedChanged();
@@ -501,7 +512,7 @@ bool DaemonClient::readFrame(QJsonObject &out, int timeoutMs)
     return true;
 }
 
-bool DaemonClient::tryConnect()
+bool DaemonClient::tryConnect(int handshakeTimeoutMs)
 {
     if (m_connected && m_socket->state() == QLocalSocket::ConnectedState) {
         return true;
@@ -537,7 +548,7 @@ bool DaemonClient::tryConnect()
     if (rc < 0) {
         const int err = errno;
         ::close(fd);
-        return fail(QStringLiteral("守护进程未运行（套接字 %1）：%2")
+        return fail(QStringLiteral("无法连接守护进程（套接字 %1）：%2")
                         .arg(m_socketPath, QString::fromLocal8Bit(std::strerror(err))));
     }
     if (!m_socket->setSocketDescriptor(fd, QLocalSocket::ConnectedState, QIODevice::ReadWrite)) {
@@ -555,7 +566,7 @@ bool DaemonClient::tryConnect()
         return fail(QStringLiteral("向守护进程发送握手失败"));
     }
     QJsonObject welcome;
-    if (!readFrame(welcome, 3000)) {
+    if (!readFrame(welcome, handshakeTimeoutMs)) {
         return fail(QStringLiteral("等待守护进程握手响应超时或连接中断"));
     }
     if (!welcome.value(QStringLiteral("accepted")).toBool(false)) {
@@ -576,6 +587,9 @@ bool DaemonClient::tryConnect()
     m_connected = true;
     m_mode = QStringLiteral("daemon");
     setLastError(QString());
+    if (m_reconnect) {
+        m_reconnect->stop();
+    }
     m_keepAlive->start();
     emit connectedChanged();
     emit modeChanged();
@@ -660,7 +674,7 @@ QJsonObject DaemonClient::request(const QJsonObject &req, int timeoutMs)
     };
     if (!ensureConnected()) {
         return transportError(QStringLiteral("transport"),
-                              m_lastError.isEmpty() ? QStringLiteral("守护进程未运行") : m_lastError);
+                              m_lastError.isEmpty() ? QStringLiteral("守护进程未连接") : m_lastError);
     }
     if (!writeFrame(req)) {
         markDisconnected(QStringLiteral("向守护进程发送请求失败"));

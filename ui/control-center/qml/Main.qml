@@ -36,6 +36,28 @@ ApplicationWindow {
         return navModel.get(idx).pageFile
     }
 
+    property bool applying: false
+    property string applyOutcome: ""
+
+    function beginApply() {
+        if (root.applying)
+            return
+        root.applying = true
+        root.applyOutcome = ""
+        applyOutcomeTimer.stop()
+        globalBar.working("正在应用配置，请稍候…")
+        applyTimer.restart()
+    }
+
+    function finishApply() {
+        var r = settingsBridge.apply()
+        root.applying = false
+        var ok = !!(r && (r.ok === true || r.ok === 1 || r.ok === "true"))
+        root.applyOutcome = ok ? "ok" : "error"
+        globalBar.fromResult(r ? r : { ok: false, message: "应用配置没有返回结果" })
+        applyOutcomeTimer.restart()
+    }
+
     palette.window: themeBridge.bg
     palette.windowText: themeBridge.textColor
     palette.base: themeBridge.panel
@@ -72,14 +94,46 @@ ApplicationWindow {
             root.syncThemeFromConfig()
             root.syncUiModeFromConfig()
         }
+        function onDirtyChanged() {
+            if (settingsBridge.dirty) {
+                applyOutcomeTimer.stop()
+                root.applyOutcome = ""
+            }
+        }
+    }
+
+    Timer {
+        id: applyTimer
+        interval: 120
+        repeat: false
+        onTriggered: root.finishApply()
+    }
+
+    Timer {
+        id: applyOutcomeTimer
+        interval: 2200
+        repeat: false
+        onTriggered: root.applyOutcome = ""
     }
 
     Component.onCompleted: {
         root.syncThemeFromConfig()
         root.syncUiModeFromConfig()
         var r = settingsBridge.refresh()
-        if (r && r.message) {
+        if (r && r.ok !== true && r.ok !== 1 && r.ok !== "true" && r.message) {
             globalBar.fromResult(r)
+        }
+    }
+
+    Connections {
+        target: daemon
+        function onReconnected() {
+            if (daemon.connected && !settingsBridge.dirty) {
+                var r = settingsBridge.refresh()
+                if (r && !r.ok && r.message) {
+                    globalBar.fromResult(r)
+                }
+            }
         }
     }
 
@@ -209,7 +263,7 @@ ApplicationWindow {
                             }
                             Label {
                                 Layout.fillWidth: true
-                                text: daemon.connected ? "守护进程已连接" : "守护进程离线"
+                                text: daemon.connected ? "守护进程已连接" : "守护进程未连接"
                                 color: themeBridge.textColor
                                 font.pixelSize: 12
                                 elide: Text.ElideRight
@@ -228,6 +282,16 @@ ApplicationWindow {
                             color: themeBridge.subtext
                             font.pixelSize: 10
                             wrapMode: Text.Wrap
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            visible: !daemon.connected && daemon.lastError.length > 0
+                            text: daemon.lastError
+                            color: themeBridge.danger
+                            font.pixelSize: 10
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 3
+                            elide: Text.ElideRight
                         }
                     }
                 }
@@ -303,10 +367,53 @@ ApplicationWindow {
                         onClicked: globalBar.fromResult(settingsBridge.refresh())
                     }
                     Button {
-                        text: "应用配置"
+                        id: applyButton
+                        readonly property bool okOutcome: root.applyOutcome === "ok"
+                        readonly property bool errOutcome: root.applyOutcome === "error"
+                        readonly property bool activeLook: okOutcome || errOutcome || root.applying || settingsBridge.dirty
+
+                        implicitHeight: 38
+                        implicitWidth: Math.max(104, applyLabel.implicitWidth + 30)
+                        text: root.applying ? "应用中…"
+                              : okOutcome ? "✓ 配置已应用"
+                              : errOutcome ? "✗ 应用失败"
+                              : "应用配置"
+                        enabled: (settingsBridge.dirty && !root.applying) || okOutcome || errOutcome
                         highlighted: true
-                        enabled: settingsBridge.dirty
-                        onClicked: globalBar.fromResult(settingsBridge.apply())
+                        scale: down ? 0.95 : 1.0
+
+                        Behavior on scale {
+                            NumberAnimation { duration: 90; easing.type: Easing.OutCubic }
+                        }
+
+                        onClicked: {
+                            if (settingsBridge.dirty)
+                                root.beginApply()
+                        }
+
+                        background: Rectangle {
+                            radius: 6
+                            color: applyButton.errOutcome ? themeBridge.danger
+                                   : applyButton.okOutcome ? themeBridge.success
+                                   : (applyButton.activeLook
+                                      ? (applyButton.hovered ? Qt.lighter(themeBridge.accent, 1.08) : themeBridge.accent)
+                                      : themeBridge.selectedBg)
+                            opacity: (!applyButton.activeLook || !applyButton.enabled) && !root.applying ? 0.65 : 1.0
+
+                            Behavior on color {
+                                ColorAnimation { duration: 140 }
+                            }
+                        }
+
+                        contentItem: Label {
+                            id: applyLabel
+                            text: applyButton.text
+                            color: applyButton.activeLook ? themeBridge.accentText : themeBridge.subtext
+                            font.pixelSize: 13
+                            font.weight: Font.Medium
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
                     }
                 }
             }
@@ -317,6 +424,7 @@ ApplicationWindow {
                 Layout.leftMargin: 18
                 Layout.rightMargin: 18
                 Layout.bottomMargin: 8
+                autoHideMs: 6000
             }
 
             Loader {

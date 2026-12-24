@@ -91,8 +91,8 @@ ui/control-center/
 ### 握手与帧
 
 - 帧格式：4 字节大端无符号长度 + UTF-8 JSON；最大帧 32 MiB。
-- 连接后客户端发送 `Hello`：`{"protocol_version":4,"component":"cyime-control-center","version":"1.16.13","capabilities":[],"pid":<pid>}`。
-- 读取 `Welcome`：要求 `accepted == true` 且 `protocol_version == 4`，记录 `server_version` 与 `capabilities`。
+- 连接后客户端发送 `Hello`：`{"protocol_version":5,"component":"cyime-control-center","version":"1.16.13","capabilities":[],"pid":<pid>}`。
+- 读取 `Welcome`：要求 `accepted == true` 且 `protocol_version == 5`，记录 `server_version` 与 `capabilities`。
 - 之后请求/响应一对一。请求是 `ControlRequest`（`#[serde(tag="type", rename_all="snake_case")]`）：如 `{"type":"ping"}`、`{"type":"get_config"}`、`{"type":"set_config","config":{...完整 Config...}}`、`{"type":"get_schemas"}`、`{"type":"set_schema","id":"..."}`、`{"type":"get_stats"}`。
 - 响应为 `{"type":"ok","payload":{"type":"<variant>",...}}` 或 `{"type":"err","code":"...","message":"..."}`。`ControlSuccess` 变体标签（snake_case）：`pong`、`capabilities`、`config`、`schemas`、`stats`、`snapshot`、`reply`、`backup`、`verify`、`restore`、`dictation_started`、`dictation_events`、`ack`。
 - DaemonClient 将响应规整为 `{ok, payload, transport, code?, message?}`；**传输层失败**（socket 不存在、连接断开、超时）带 `transport=true`，页面据此决定是否回退 CLI。
@@ -113,7 +113,7 @@ ui/control-center/
 
 - `punctuation.mode` 取值：`follow_mode`（跟随方案）/ `full_width` / `ascii`。
 - `speech.*`（SpeechConfig）：`enabled`、`model_dir`、`language`、`sample_rate`、`channels`、`max_seconds`、`vad`、`punctuation`、`partial_results`、`trigger`、`engine`。
-- 按住说话阈值（`hold_threshold_ms` 默认 320 ms）、`final_timeout_ms`（3000 ms）、`toggle_mode`、`hotwords.json` 存于 `XdgPaths::speech_tuning_dir()`（`$DATA_DIR/speech_tuning/config.json` 与 `hotwords.json`，由 `cyime-media-speech` 的 speech_tuning 模块直接读写），**不在** Config 内，控制面也无对应请求；SpeechPage 仅作展示说明。
+- 按住说话阈值（`hold_threshold_ms` 默认 1000 ms）、`final_timeout_ms`（3000 ms）、`toggle_mode`、`hotwords.json` 存于 `XdgPaths::speech_tuning_dir()`（`$DATA_DIR/speech_tuning/config.json` 与 `hotwords.json`，由 `cyime-media-speech` 的 speech_tuning 模块直接读写），**不在** Config 内，控制面也无对应请求；SpeechPage 仅作展示说明。
 - `keymap.voice_trigger_mode`：`hold` / `toggle`。
 - 状态栏图标显示由 Fcitx5 面板 / 桌面托盘控制，Config 无对应字段，GeneralPage 中为说明文字。
 

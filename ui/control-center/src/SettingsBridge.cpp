@@ -29,7 +29,6 @@ QJsonObject defaultsObject()
     km.insert(QStringLiteral("select_candidate"), strings({"1", "2", "3", "4", "5", "6"}));
     km.insert(QStringLiteral("forget_candidate"), strings({"shift+Delete"}));
     km.insert(QStringLiteral("toggle_sentence_editor"), strings({"ctrl+Return"}));
-    km.insert(QStringLiteral("toggle_symbol_panel"), strings({"ctrl+grave"}));
     km.insert(QStringLiteral("passthrough"), QJsonArray());
 
     QJsonObject fullMap;
@@ -339,7 +338,7 @@ QVariantMap SettingsBridge::refresh()
         }
         m_lastError = cli.value(QStringLiteral("message")).toString(QStringLiteral("cyime config get 失败"));
     } else {
-        m_lastError = QStringLiteral("守护进程未运行，且未找到 cyime CLI；当前显示内置默认配置");
+        m_lastError = QStringLiteral("守护进程未连接，且未找到 cyime CLI；当前显示内置默认配置");
     }
     emit statusChanged();
     return QVariantMap{{QStringLiteral("ok"), false}, {QStringLiteral("code"), QStringLiteral("offline")},
@@ -402,7 +401,7 @@ QVariantMap SettingsBridge::apply()
         return QVariantMap{{QStringLiteral("ok"), true}, {QStringLiteral("message"), QStringLiteral("没有需要应用的更改")}};
     }
     if (!m_daemon->cliAvailable()) {
-        m_lastError = QStringLiteral("守护进程未运行，且未找到 cyime CLI；请安装 cyime 或设置 CYIME_BIN 后重试");
+        m_lastError = QStringLiteral("守护进程未连接，且未找到 cyime CLI；请安装 cyime 或设置 CYIME_BIN 后重试");
         emit statusChanged();
         return QVariantMap{{QStringLiteral("ok"), false}, {QStringLiteral("transport"), true}, {QStringLiteral("message"), m_lastError}};
     }
@@ -462,7 +461,7 @@ QVariantMap SettingsBridge::apply()
     emit dirtyChanged();
     emit statusChanged();
     return QVariantMap{{QStringLiteral("ok"), true},
-                       {QStringLiteral("message"), QStringLiteral("守护进程未运行：已通过 cyime CLI 写入 %1 项配置").arg(diff.size())}};
+                       {QStringLiteral("message"), QStringLiteral("守护进程未连接：已通过 cyime CLI 写入 %1 项配置").arg(diff.size())}};
 }
 
 void SettingsBridge::resetDefault()
@@ -517,7 +516,7 @@ QVariantMap SettingsBridge::setSchema(const QString &id)
     emit dirtyChanged();
     return QVariantMap{{QStringLiteral("ok"), false},
                        {QStringLiteral("transport"), true},
-                       {QStringLiteral("message"), QStringLiteral("守护进程未运行：输入方案 %1 已写入配置草稿，连接守护进程后点击“应用”保存").arg(schema)}};
+                       {QStringLiteral("message"), QStringLiteral("守护进程未连接：输入方案 %1 已写入配置草稿，连接守护进程后点击“应用”保存").arg(schema)}};
 }
 
 QVariantMap SettingsBridge::listSchemas()
@@ -543,5 +542,5 @@ QVariantMap SettingsBridge::listSchemas()
         }
         return QVariantMap{{QStringLiteral("ok"), false}, {QStringLiteral("message"), cli.value(QStringLiteral("message")).toString(QStringLiteral("cyime schema list 失败"))}};
     }
-    return QVariantMap{{QStringLiteral("ok"), false}, {QStringLiteral("message"), QStringLiteral("守护进程未运行，且未找到 cyime CLI")}};
+    return QVariantMap{{QStringLiteral("ok"), false}, {QStringLiteral("message"), QStringLiteral("守护进程未连接，且未找到 cyime CLI")}};
 }

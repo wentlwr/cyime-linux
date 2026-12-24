@@ -666,12 +666,10 @@ fn cmd_backup(ctx: &Ctx, cmd: BackupCmd) -> Result<i32, String> {
             let backup_scope = parse_scope(scope.as_deref())?;
             if is_portable {
                 let path = explicit.unwrap_or_else(|| ctx.paths.backups_dir().join(format!("cyime-portable-{}.json", timestamp())));
-                if let Some(parent) = path.parent() {
-                    fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
-                }
                 let data = manager.export_portable().map_err(|e| e.to_string())?;
                 let bytes = manager.create_portable(&data).map_err(|e| e.to_string())?;
-                fs::write(&path, &bytes).map_err(|e| format!("write {}: {e}", path.display()))?;
+                cyime_backup::util::write_file_600(&path, &bytes)
+                    .map_err(|e| format!("write {}: {e}", path.display()))?;
                 let report = BackupReport {
                     archive_path: path.display().to_string(),
                     manifest_version: 1,

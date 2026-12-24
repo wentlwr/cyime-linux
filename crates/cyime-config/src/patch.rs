@@ -14,7 +14,6 @@ const KEYMAP_PATCH_NAMES: &[&str] = &[
     "select_candidate",
     "forget_candidate",
     "toggle_sentence_editor",
-    "toggle_symbol_panel",
     "passthrough",
 ];
 
@@ -76,7 +75,7 @@ fn set_path(root: &mut Value, path: &str, value: &Value, touched: &mut Vec<Strin
     }
     if is_removed_feature_key(path) {
         return Err(ConfigError::Patch(format!(
-            "config field was removed together with the plugin/clipboard features: {path}"
+            "config field was removed and is no longer supported: {path}"
         )));
     }
 

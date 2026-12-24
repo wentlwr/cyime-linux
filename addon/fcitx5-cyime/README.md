@@ -57,7 +57,7 @@ cmake --install addon/fcitx5-cyime/build --prefix ~/.local   # 或 --prefix /usr
 
 - **套接字路径**：与协议 `XdgPaths::from_env()` 一致。`CYIME_HOME` 存在时用 `$CYIME_HOME/run/cyime/control.sock`；否则运行时目录取 `XDG_RUNTIME_DIR`，未设置时取 `XDG_STATE_HOME`（再退 `$HOME/.local/state`）+ `/run`，再拼 `/cyime/control.sock`。
 - **帧格式**：4 字节大端长度 + JSON 负载；单帧上限 8 MiB；socket 为非阻塞 + `poll` 超时。
-- **握手**：连接后发送 `Hello`：`{"protocol_version":4,"component":"fcitx5-cyime","version":"1.16.13","capabilities":[],"pid":<pid>}`，读取 `Welcome` 并校验 `accepted:true` 与 `protocol_version==4`，否则断开降级。
+- **握手**：连接后发送 `Hello`：`{"protocol_version":5,"component":"fcitx5-cyime","version":"1.16.13","capabilities":[],"pid":<pid>}`，读取 `Welcome` 并校验 `accepted:true` 与 `protocol_version==5`，否则断开降级。
 - **请求/响应**：一一对应，响应为 `{"type":"ok","payload":{...}}` 或 `{"type":"err","code":"...","message":"..."}`。
   - `{"type":"get_config"}` → `payload.type == "config"`（含 `schema`、`keymap.voice_trigger`、`keymap.voice_trigger_mode`、`keys.set/clear.voice_trigger`）
   - `{"type":"dictation_start","mode":"dictation","language":"zh"}` → `payload.type == "dictation_started"`、`session_id`
@@ -69,10 +69,10 @@ cmake --install addon/fcitx5-cyime/build --prefix ~/.local   # 或 --prefix /usr
 
 - 配置来自 `get_config` 的 `keymap.voice_trigger`（字符串，如 `"ctrl+alt+v"`、`"Ctrl+Space"`、单字符或 `plus`）与 `keymap.voice_trigger_mode`（`"hold"` 默认 / `"toggle"`）；若 `keys.set.voice_trigger` 存在则取首项覆盖，`keys.clear` 包含 `voice_trigger` 时清空。解析支持修饰键 `shift`、`ctrl`/`control`、`alt`/`mod1`、`super`/`meta`/`mod4`/`win`/`cmd`、`lock`/`capslock`/`caps_lock` 与末段按键名/单字符（Shift 修饰的字母按大写 keysym 匹配）。配置为空或无法解析时跳过全部语音逻辑。
 - **hold 模式**：
-  - 触发键按下即被插件消费，记录 `rawKey`、按下时间、IC UUID 并启动 320ms 定时器。
-  - 达到 320ms 且目标 IC 仍聚焦：在后台 worker 线程连接守护进程并 `dictation_start`，随后每 30ms 轮询 `dictation_poll`；`partial` 文本通过输入法信息气泡预览，收到 `final` 且目标 IC 仍聚焦时 `commitString(text)`；收到 `error` 或最终失败则在面板显示错误。
-  - 未达阈值即松开（短按）：通过 `ic->forwardKey(rawKey, false, pressTime)` + `ic->forwardKey(rawKey, true, releaseTime)` 回放 press/release 给应用，避免吞掉快捷键。
-  - 达到阈值后松开：发送 `dictation_stop` 并等待最终结果。再次按下会取消前一次听写。
+  - 触发键按下立即透传给应用，不消费按键事件；插件只记录 IC UUID 并启动 1000ms 定时器。前一秒内该键及其组合键保持正常功能（例如选 Control 作为触发键时 Ctrl+C 仍可复制）。
+  - 达到 1000ms 且目标 IC 仍聚焦：开始听写，在后台 worker 线程连接守护进程并 `dictation_start`，随后每 30ms 轮询 `dictation_poll`；`partial` 文本通过输入法信息气泡预览，收到 `final` 且目标 IC 仍聚焦时 `commitString(text)`；收到 `error` 或最终失败则在面板显示错误。达到阈值后触发键的自动重复不再透传。
+  - 未达阈值即松开（短按）：只取消定时器；按下与松开事件此前已正常送达应用，无需回放。
+  - 达到阈值后松开：松开事件仍透传给应用（避免修饰键卡住），同时发送 `dictation_stop` 并等待最终结果。再次按下会取消前一次听写。
 - **toggle 模式**：按一次开始听写，再按一次请求停止；按 Esc 或 `reset`/`deactivate`/失焦时 `dictation_cancel` 并丢弃后续结果。
 - **隔离**：每次听写带 epoch/session；取消、失焦或新会话开始后，旧 session 的 `partial`/`final` 结果不会提交到新焦点（提交前校验目标 UUID 仍聚焦且 epoch 未变）。worker 线程只投递事件，所有 Fcitx5 API 调用都在主线程通过 async event 完成；析构时取消并 join 所有 worker。
 

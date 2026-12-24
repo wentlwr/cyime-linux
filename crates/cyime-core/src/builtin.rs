@@ -570,10 +570,11 @@ impl PinyinEntry {
     fn matches_typed(&self, typed: &ToneInput) -> bool {
         let m = typed.syllables.len();
         let count = self.syllable_count();
-        if m > count {
-            return false;
-        }
-        if typed.partial.is_some() && m >= count {
+        if typed.partial.is_some() {
+            if count != m + 1 {
+                return false;
+            }
+        } else if m > count {
             return false;
         }
         let mut syls = self.spaced.split_whitespace();
@@ -599,16 +600,6 @@ impl PinyinEntry {
             }
         }
         true
-    }
-
-    fn matches_syllable_seq(&self, typed: &[TypedSyllable]) -> bool {
-        if self.syllable_count() != typed.len() {
-            return false;
-        }
-        let mut syls = self.spaced.split_whitespace();
-        typed
-            .iter()
-            .all(|ts| syls.next() == Some(ts.text.as_str()))
     }
 }
 
@@ -1312,6 +1303,7 @@ impl BuiltinBackend {
                 order,
             ),
             TIER_PREDICTION => (4, -len, -learned, -(weight as i64), 0, order),
+            TIER_PARTIAL_PREDICTION => (4, len, -learned, -(weight as i64), 0, order),
             _ => (
                 tier + 2,
                 -len,
@@ -1374,56 +1366,29 @@ impl BuiltinBackend {
     }
 
     fn build_pinyin_candidates(&mut self) -> Vec<Candidate> {
-        let raw_parsed = self.parse_tone_input();
-        let tone_active = raw_parsed.as_ref().map(|p| p.has_tone).unwrap_or(false);
-        // 双拼下最后一个字只敲了首键时，不猜测这个未完成的字；候选只基于已完整敲出的音节。
-        let ignored_partial = self.schema_kind == SchemaKind::DoublePinyin
-            && raw_parsed.as_ref().is_some_and(|p| p.partial.is_some());
-        let query = if ignored_partial {
-            raw_parsed
-                .as_ref()
-                .map(|p| p.syllables.iter().map(|s| s.text.as_str()).collect::<String>())
-                .unwrap_or_default()
-        } else {
-            match &raw_parsed {
-                Some(p) if !p.query.is_empty() => p.query.clone(),
-                _ => match self.pinyin_query() {
-                    Some(q) => q,
-                    None => return Vec::new(),
-                },
-            }
+        let parsed = self.parse_tone_input();
+        let tone_active = parsed.as_ref().map(|p| p.has_tone).unwrap_or(false);
+        let query = match &parsed {
+            Some(p) if !p.query.is_empty() => p.query.clone(),
+            _ => match self.pinyin_query() {
+                Some(q) => q,
+                None => return Vec::new(),
+            },
         };
         if query.is_empty() {
             return Vec::new();
         }
-        let parsed = raw_parsed.map(|mut p| {
-            if ignored_partial {
-                p.partial = None;
-                p.query = query.clone();
-                p.complete = true;
-            }
-            p
-        });
-        let completed_consume = if ignored_partial {
-            parsed
-                .as_ref()
-                .map(|p| self.raw_prefix_len(p, p.syllables.len()))
-                .unwrap_or(0)
-        } else {
-            0
-        };
         let dict = pinyin_dict();
         let mut scored: Vec<Scored> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
 
         const SENTENCE_CANDIDATE_LIMIT: usize = 4;
-        let sentence_paths = if tone_active {
+        let typed_partial = parsed.as_ref().is_some_and(|p| p.partial.is_some());
+        let sentence_paths = if typed_partial {
+            Vec::new()
+        } else if tone_active {
             let typed = parsed.as_ref().expect("tone_active requires parsed input");
-            if typed.partial.is_none() {
-                dict.sentence_paths_typed(&typed.syllables, SENTENCE_CANDIDATE_LIMIT)
-            } else {
-                Vec::new()
-            }
+            dict.sentence_paths_typed(&typed.syllables, SENTENCE_CANDIDATE_LIMIT)
         } else {
             dict.sentence_paths(&query, SENTENCE_CANDIDATE_LIMIT)
         };
@@ -1437,11 +1402,17 @@ impl BuiltinBackend {
             let mut syls = path
                 .iter()
                 .flat_map(|&idx| dict.entries[idx as usize].spaced.split_whitespace());
-            typed
+            if !typed
                 .syllables
                 .iter()
                 .all(|ts| syls.next() == Some(ts.text.as_str()))
-                && syls.next().is_none()
+            {
+                return false;
+            }
+            match &typed.partial {
+                Some(partial) => syls.next().is_some_and(|s| s.starts_with(partial.as_str())),
+                None => syls.next().is_none(),
+            }
         });
         if let Some(path) = sentence_path {
             if path.len() >= 2 {
@@ -1460,16 +1431,22 @@ impl BuiltinBackend {
                         weight: 0,
                         tier: TIER_SENTENCE_TOP,
                         level: 0,
-                        consume: completed_consume,
+                        consume: 0,
                         order: scored.len(),
                     });
                 }
             }
         }
 
+        let partial_syllable_count = parsed
+            .as_ref()
+            .filter(|p| p.partial.is_some())
+            .map(|p| p.syllables.len() + 1);
         let matches_typed = |e: &PinyinEntry| -> bool {
-            if tone_active {
+            if tone_active || self.schema_kind == SchemaKind::DoublePinyin {
                 parsed.as_ref().map(|p| e.matches_typed(p)).unwrap_or(true)
+            } else if let Some(count) = partial_syllable_count {
+                e.syllable_count() == count
             } else {
                 true
             }
@@ -1482,15 +1459,6 @@ impl BuiltinBackend {
             if !matches_typed(e) {
                 continue;
             }
-            if self.schema_kind == SchemaKind::DoublePinyin {
-                let typed = parsed
-                    .as_ref()
-                    .map(|p| p.syllables.as_slice())
-                    .unwrap_or(&[]);
-                if !e.matches_syllable_seq(typed) {
-                    continue;
-                }
-            }
             if self.user.forgotten.contains(e.word) || !seen.insert(e.word.to_string()) {
                 continue;
             }
@@ -1499,7 +1467,7 @@ impl BuiltinBackend {
                 weight: e.weight,
                 tier: TIER_DICTIONARY,
                 level: 0,
-                consume: completed_consume,
+                consume: 0,
                 order: scored.len(),
             });
             if scored.len() >= 80 {
@@ -1596,8 +1564,9 @@ impl BuiltinBackend {
         let complete_parse = parsed
             .as_ref()
             .is_some_and(|p| p.partial.is_none());
-        let allow_prediction = self.schema_kind != SchemaKind::DoublePinyin;
-        if allow_prediction && (!complete_parse || scored.is_empty()) && scored.len() < 80 {
+        let partial_double = self.schema_kind == SchemaKind::DoublePinyin
+            && parsed.as_ref().is_some_and(|p| p.partial.is_some());
+        if (!complete_parse || scored.is_empty()) && scored.len() < 80 {
             let scan_limit = if tone_active { 4000 } else { 160 };
             for idx in dict.prefix_indices(&query, scan_limit) {
                 let e = &dict.entries[idx];
@@ -1610,7 +1579,11 @@ impl BuiltinBackend {
                 scored.push(Scored {
                     cand: Candidate::new(e.word.to_string()).with_comment(e.spaced.to_string()),
                     weight: e.weight,
-                    tier: TIER_PREDICTION,
+                    tier: if partial_double {
+                        TIER_PARTIAL_PREDICTION
+                    } else {
+                        TIER_PREDICTION
+                    },
                     level: 0,
                     consume: 0,
                     order: scored.len(),
@@ -1663,6 +1636,7 @@ const TIER_DICTIONARY: u8 = 3;
 const TIER_PREFIX_FALLBACK: u8 = 4;
 const TIER_PREDICTION: u8 = 5;
 const TIER_WUBI: u8 = 6;
+const TIER_PARTIAL_PREDICTION: u8 = 7;
 
 struct Scored {
     cand: Candidate,

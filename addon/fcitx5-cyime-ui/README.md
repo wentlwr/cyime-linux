@@ -74,13 +74,12 @@ sudo cmake --install addon/fcitx5-cyime-ui/build
   `CandidateWord::select(ic)`（`select` 通过 `CandidateWord` 的回调让输入法引擎处理选择，
   不手工 `commitString` + `reset()`，不破坏引擎状态）；bulk 列表用 `candidateFromAll(index)`。
   翻页调用分页候选列表的 `next()`/`prev()`，扩展面板用 expand 按钮或 `showExtendedPanel`。
-- 符号大全：候选条上的「符」按钮（`CandidateBar.symbolRequested`）打开 addon 自带的
+- 符号大全：仅通过候选条上的「符」按钮（`CandidateBar.symbolRequested`）打开/关闭 addon 自带的
   `SymbolPanel.qml` 浮窗。C++ 侧（`symbol_data.cpp`）把 `crates/cyime-core/resources/symbols.tsv`
   编进 Qt 资源，并读取 `emoji_enabled` 配置；面板按 12 个分类分组（常用、标点、数字序号、
   数学/单位、希腊/拉丁、拼音/注音、带圈字符、日文、韩文、图形/箭头、Emoji、颜文字），
   左侧分类、右侧分节标签与网格，点击符号后对当前 IC 重置未上屏组合并 `commitString`
-  直接插入；符号面板激活时「符」按钮高亮，可再次点击、点关闭或失焦收起。``Ctrl+` ``
-  仍由引擎打开符号搜索，候选在候选栏与扩展面板中展示。
+  直接插入；符号面板激活时「符」按钮高亮，可再次点击「符」按钮、点关闭或失焦收起。
 - `ic->inputPanel().set` 之外的引擎/候选生成由 `fcitx5-cyime`（Rust core + 引擎 addon）负责；
   本 addon 不直接调用 Rust core，只使用 Fcitx5 的标准 `InputPanel`/`CandidateList` 接口。
 - 听写浮层：`DictationOverlay` 的录音状态、partial 文本、错误由同进程代码通过 addon 函数控制
@@ -88,7 +87,7 @@ sudo cmake --install addon/fcitx5-cyime-ui/build
 - 同进程控制接口（`FCITX_ADDON_DECLARE_FUNCTION`，调用方通过
   `instance->addon("cyime-ui")->call<fcitx::ICyimeUI::showDictation>(...)` 调用）：
   `showDictation()`、`setDictationError(text)`、
-  `showExtendedPanel()`、`hideExtendedPanel()`、`hideAllPanels()`。它们只在 fcitx5 进程内可用，
+  `showExtendedPanel()`、`hideExtendedPanel()`、`hideAllPanels()`、`hideSymbolPanel()`。它们只在 fcitx5 进程内可用，
   暂无 D-Bus 转发/外部 CLI 触发。
 
 ## 主题加载

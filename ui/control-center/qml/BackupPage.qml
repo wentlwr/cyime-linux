@@ -127,7 +127,7 @@ ScrollView {
                     font.pixelSize: 13
                     Layout.preferredWidth: 100
                 }
-                ComboBox {
+                ThemedComboBox {
                     id: backupKindCombo
                     Layout.preferredWidth: 260
                     model: ["便携备份 portable（JSON）", "完整备份 full（ZIP）"]
@@ -138,7 +138,7 @@ ScrollView {
                     font.pixelSize: 13
                     visible: backupKindCombo.currentIndex === 1
                 }
-                ComboBox {
+                ThemedComboBox {
                     id: scopeCombo
                     Layout.preferredWidth: 240
                     visible: backupKindCombo.currentIndex === 1
@@ -212,7 +212,7 @@ ScrollView {
                     Layout.maximumWidth: 560
                     placeholderText: "要恢复的备份文件路径"
                 }
-                ComboBox {
+                ThemedComboBox {
                     id: modeCombo
                     Layout.preferredWidth: 220
                     textRole: "label"

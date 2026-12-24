@@ -52,10 +52,11 @@ FCITX_DEFINE_LOG_CATEGORY(cyimeAddonLog, "addon.cyime")
 
 FCITX_ADDON_DECLARE_FUNCTION(CyimeUI, showDictation, void(bool, const std::string &));
 FCITX_ADDON_DECLARE_FUNCTION(CyimeUI, setDictationError, void(const std::string &));
+FCITX_ADDON_DECLARE_FUNCTION(CyimeUI, hideSymbolPanel, void());
 
 namespace {
 
-constexpr int kHoldThresholdMs = 320;
+constexpr int kHoldThresholdMs = 1000;
 constexpr int kDictationStartTimeoutMs = 30000; // cold speech model load can take several seconds
 constexpr uint64_t kDictationMaxMs = 620000;
 constexpr size_t kMicChunkBytes = 3200; // 100 ms of 16 kHz mono s16le PCM
@@ -743,8 +744,8 @@ private:
     void clearShiftTap(fcitx::InputContext *ic);
 
     bool matchesTrigger(const fcitx::KeyEvent &event) const;
-    void handleTriggerPress(fcitx::InputContext *ic, fcitx::KeyEvent &event);
-    void handleTriggerRelease(fcitx::InputContext *ic, fcitx::KeyEvent &event);
+    void handleTriggerPress(fcitx::InputContext *ic);
+    void handleTriggerRelease();
     void scheduleHoldTimer(int delayMs);
     void cancelHoldTimer();
     void onHoldThreshold();
@@ -786,8 +787,6 @@ private:
 
     bool holdActive_ = false;
     bool holdThresholdFired_ = false;
-    fcitx::Key holdRawKey_{};
-    int holdPressTime_ = 0;
     std::string holdIcUuid_;
 
     bool dictationActive_ = false;
@@ -1161,11 +1160,28 @@ void CyimeIme::applyConfigJson(json_object *payload) {
             json_object_get_type(set) == json_type_object) {
             json_object *entry = nullptr;
             if (json_object_object_get_ex(set, "voice_trigger", &entry) && entry &&
-                json_object_get_type(entry) == json_type_array && json_object_array_length(entry) > 0) {
-                json_object *first = json_object_array_get_idx(entry, 0);
-                if (first && json_object_get_type(first) == json_type_string) {
-                    const char *s = json_object_get_string(first);
-                    triggerSpec = s ? s : "";
+                json_object_get_type(entry) == json_type_array) {
+                if (json_object_array_length(entry) == 0) {
+                    triggerSpec.clear();
+                } else {
+                    json_object *first = json_object_array_get_idx(entry, 0);
+                    if (first && json_object_get_type(first) == json_type_string) {
+                        const char *s = json_object_get_string(first);
+                        triggerSpec = s ? s : "";
+                    }
+                }
+            }
+            json_object *modeEntry = nullptr;
+            if (json_object_object_get_ex(set, "voice_trigger_mode", &modeEntry) && modeEntry &&
+                json_object_get_type(modeEntry) == json_type_array) {
+                if (json_object_array_length(modeEntry) == 0) {
+                    triggerMode = "hold";
+                } else {
+                    json_object *first = json_object_array_get_idx(modeEntry, 0);
+                    const char *s = first && json_object_get_type(first) == json_type_string
+                                         ? json_object_get_string(first)
+                                         : nullptr;
+                    triggerMode = s && std::string(s) == "toggle" ? "toggle" : "hold";
                 }
             }
         }
@@ -1475,6 +1491,9 @@ void CyimeIme::activate(const fcitx::InputMethodEntry &, fcitx::InputContextEven
 
 void CyimeIme::deactivate(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) {
     cancelDictation();
+    if (auto *ui = instance_->addonManager().addon("cyime-ui", false)) {
+        ui->call<fcitx::ICyimeUI::hideSymbolPanel>();
+    }
     fcitx::InputContext *ic = event.inputContext();
     if (!ic) {
         return;
@@ -1494,6 +1513,9 @@ void CyimeIme::deactivate(const fcitx::InputMethodEntry &, fcitx::InputContextEv
 
 void CyimeIme::reset(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) {
     cancelDictation();
+    if (auto *ui = instance_->addonManager().addon("cyime-ui", false)) {
+        ui->call<fcitx::ICyimeUI::hideSymbolPanel>();
+    }
     fcitx::InputContext *ic = event.inputContext();
     if (!ic) {
         return;
@@ -1553,7 +1575,7 @@ void CyimeIme::cancelHoldTimer() {
     holdTimer_.reset();
 }
 
-void CyimeIme::handleTriggerPress(fcitx::InputContext *ic, fcitx::KeyEvent &event) {
+void CyimeIme::handleTriggerPress(fcitx::InputContext *ic) {
     if (triggerMode_ == "toggle") {
         if (!dictationActive_) {
             startDictation(uuidToHex(ic->uuid()));
@@ -1570,29 +1592,21 @@ void CyimeIme::handleTriggerPress(fcitx::InputContext *ic, fcitx::KeyEvent &even
     }
     holdActive_ = true;
     holdThresholdFired_ = false;
-    holdRawKey_ = event.rawKey();
-    holdPressTime_ = event.time();
     holdIcUuid_ = uuidToHex(ic->uuid());
     scheduleHoldTimer(kHoldThresholdMs);
 }
 
-void CyimeIme::handleTriggerRelease(fcitx::InputContext *ic, fcitx::KeyEvent &event) {
+void CyimeIme::handleTriggerRelease() {
     if (triggerMode_ != "hold" || !holdActive_) {
         return;
     }
     holdActive_ = false;
     cancelHoldTimer();
-    if (!holdThresholdFired_) {
-        // Short press: replay the original press and release to the focused client.
-        holdThresholdFired_ = false;
-        if (ic) {
-            ic->forwardKey(holdRawKey_, false, holdPressTime_);
-            ic->forwardKey(holdRawKey_, true, event.time());
-        }
-        return;
-    }
+    const bool thresholdFired = holdThresholdFired_;
     holdThresholdFired_ = false;
-    requestStopDictation();
+    if (thresholdFired) {
+        requestStopDictation();
+    }
 }
 
 void CyimeIme::onHoldThreshold() {
@@ -2146,13 +2160,21 @@ void CyimeIme::keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent &event)
         if (!release) {
             if (!triggerKeyDown_) {
                 triggerKeyDown_ = true;
-                handleTriggerPress(ic, event);
+                handleTriggerPress(ic);
+            } else if (triggerMode_ == "hold" && holdThresholdFired_) {
+                event.filterAndAccept();
+                return;
             }
         } else {
             triggerKeyDown_ = false;
-            handleTriggerRelease(ic, event);
+            handleTriggerRelease();
         }
-        event.filterAndAccept();
+        // Hold-mode trigger events pass through: during the first second the key keeps
+        // its normal function (e.g. Ctrl in Ctrl+C), and a balanced release must reach
+        // the client after the hold threshold fires. Toggle mode consumes its shortcut.
+        if (triggerMode_ != "hold") {
+            event.filterAndAccept();
+        }
         return;
     }
     if (release) {

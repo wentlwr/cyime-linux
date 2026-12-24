@@ -60,13 +60,14 @@ public:
 signals:
     void connectedChanged();
     void modeChanged();
+    void reconnected();
     void errorOccurred(const QString &message);
     void lastErrorChanged();
     void cliFinished(const QString &requestId, int exitCode, const QString &output, const QVariantMap &result);
     void requestFinished(const QString &requestId, const QVariantMap &result);
 
 private:
-    bool tryConnect();
+    bool tryConnect(int handshakeTimeoutMs = 3000);
     bool writeFrame(const QJsonObject &obj);
     bool readFrame(QJsonObject &out, int timeoutMs);
     bool tryTakeFrame(QByteArray &out);
@@ -85,6 +86,7 @@ private:
     QString m_mode = QStringLiteral("offline");
     QString m_lastError;
     QTimer *m_keepAlive = nullptr;
+    QTimer *m_reconnect = nullptr;
     bool m_inRequest = false;
     QMap<QString, QProcess *> m_pendingCli;
 };

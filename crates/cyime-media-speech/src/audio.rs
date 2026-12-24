@@ -40,6 +40,9 @@ pub struct DecodedAudio {
 }
 
 const MAX_AUDIO_FILE_BYTES: u64 = 256 * 1024 * 1024;
+const MIN_SOURCE_SAMPLE_RATE: u32 = 8_000;
+const MAX_SOURCE_SAMPLE_RATE: u32 = 192_000;
+const MAX_DECODED_SAMPLES: usize = TARGET_SAMPLE_RATE as usize * 60 * 60;
 const FFMPEG_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Decode a 16-bit PCM WAV file into 16 kHz mono samples.
@@ -77,8 +80,11 @@ pub fn decode_wav_bytes(bytes: &[u8]) -> Result<DecodedAudio, AudioError> {
     if spec.channels == 0 {
         return Err(AudioError::Unsupported("WAV has zero channels".into()));
     }
-    if spec.sample_rate == 0 {
-        return Err(AudioError::Unsupported("WAV has zero sample rate".into()));
+    if spec.sample_rate < MIN_SOURCE_SAMPLE_RATE || spec.sample_rate > MAX_SOURCE_SAMPLE_RATE {
+        return Err(AudioError::Unsupported(format!(
+            "WAV sample rate {} Hz is outside the supported range {MIN_SOURCE_SAMPLE_RATE}-{MAX_SOURCE_SAMPLE_RATE} Hz",
+            spec.sample_rate
+        )));
     }
     let raw: Vec<i16> = reader
         .samples::<i16>()
@@ -95,7 +101,7 @@ pub fn decode_wav_bytes(bytes: &[u8]) -> Result<DecodedAudio, AudioError> {
             })
             .collect()
     };
-    let samples = resample_linear(&mono, spec.sample_rate, TARGET_SAMPLE_RATE);
+    let samples = resample_linear(&mono, spec.sample_rate, TARGET_SAMPLE_RATE)?;
     Ok(DecodedAudio {
         samples,
         source_rate: spec.sample_rate,
@@ -104,15 +110,32 @@ pub fn decode_wav_bytes(bytes: &[u8]) -> Result<DecodedAudio, AudioError> {
 }
 
 /// Minimal linear-interpolation resampler. Returns a copy when the rates are equal.
-pub fn resample_linear(samples: &[i16], from_rate: u32, to_rate: u32) -> Vec<i16> {
+/// Rejects output longer than one hour at [`TARGET_SAMPLE_RATE`].
+pub fn resample_linear(
+    samples: &[i16],
+    from_rate: u32,
+    to_rate: u32,
+) -> Result<Vec<i16>, AudioError> {
     if samples.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    if from_rate == to_rate || from_rate == 0 || to_rate == 0 {
-        return samples.to_vec();
-    }
+    let copy_only = from_rate == to_rate || from_rate == 0 || to_rate == 0;
     let ratio = from_rate as f64 / to_rate as f64;
-    let out_len = ((samples.len() as f64) * to_rate as f64 / from_rate as f64).round() as usize;
+    let out_len_f = if copy_only {
+        samples.len() as f64
+    } else {
+        ((samples.len() as f64) * to_rate as f64 / from_rate as f64).round()
+    };
+    if !out_len_f.is_finite() || out_len_f > MAX_DECODED_SAMPLES as f64 {
+        return Err(AudioError::Unsupported(format!(
+            "resampled audio is too long (limit {} seconds at {TARGET_SAMPLE_RATE} Hz)",
+            MAX_DECODED_SAMPLES / TARGET_SAMPLE_RATE as usize
+        )));
+    }
+    if copy_only {
+        return Ok(samples.to_vec());
+    }
+    let out_len = out_len_f as usize;
     let last = samples.len() - 1;
     let mut out = Vec::with_capacity(out_len);
     for i in 0..out_len {
@@ -124,7 +147,7 @@ pub fn resample_linear(samples: &[i16], from_rate: u32, to_rate: u32) -> Vec<i16
         let v = a + (b - a) * frac;
         out.push(v.round().clamp(i16::MIN as f64, i16::MAX as f64) as i16);
     }
-    out
+    Ok(out)
 }
 
 /// A source of 16 kHz mono signed 16-bit little-endian PCM.
@@ -490,6 +513,47 @@ pub fn transcribe_file<B: AsrBackend + ?Sized>(
         latency_ms: started.elapsed().as_millis() as u64,
         engine,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wav_bytes(sample_rate: u32) -> Vec<u8> {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = hound::WavWriter::new(&mut cursor, spec).unwrap();
+            writer.write_sample(0i16).unwrap();
+            writer.finalize().unwrap();
+        }
+        cursor.into_inner()
+    }
+
+    #[test]
+    fn rejects_sample_rate_below_supported_range() {
+        let err = decode_wav_bytes(&wav_bytes(1)).unwrap_err();
+        assert!(matches!(err, AudioError::Unsupported(_)));
+        assert!(err.to_string().contains("sample rate"));
+    }
+
+    #[test]
+    fn resample_rejects_excessive_output_length() {
+        let err = resample_linear(&[0, 0], 1, u32::MAX).unwrap_err();
+        assert!(matches!(err, AudioError::Unsupported(_)));
+        assert!(err.to_string().contains("too long"));
+    }
+
+    #[test]
+    fn resample_accepts_normal_conversion() {
+        let out = resample_linear(&[0, 100, 200], 8_000, 16_000).unwrap();
+        assert_eq!(out.len(), 6);
+    }
 }
 
 /// Path helper reserved for callers that store user-provided audio next to tuning data.

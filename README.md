@@ -32,7 +32,7 @@
 | 界面       | Jetpack Compose 手机界面、屏幕软键盘、主题皮肤       | 重写为 Qt6/QML：`ui/qml` 候选栏/扩展面板/听写浮层、`ui/control-center` 控制中心、`addon/fcitx5-cyime-ui` UI addon                                   |
 | 按键与交互 | 触屏 + 物理键盘；T9/九键、软键盘、滑行、手势         | 只保留物理键盘（26 键全拼/双拼/五笔）与语音；删除触屏、手势与软键盘                                                                                 |
 | 配置与数据 | SharedPreferences/Room、Android 路径、169 个设置键   | TOML 配置 + 点路径 patch + 中英文设置搜索 + v1→v2→v3 迁移；XDG 目录；169 键映射（6 kept / 14 adapted / 94 dropped_mobile_only / 55 legacy_unknown） |
-| 符号与表情 | `SymbolData`/`EmojiData`/`KaomojiData` + 软键盘页面  | 合并为内嵌 `symbols.tsv`（5234 条、56 分类）；候选条「符」按钮打开分类符号大全（左侧分类、右侧分节网格、点击直插），``Ctrl+` `` 打开引擎内符号搜索，`emoji_enabled` 控制 emoji       |
+| 符号与表情 | `SymbolData`/`EmojiData`/`KaomojiData` + 软键盘页面  | 合并为内嵌 `symbols.tsv`（5234 条、56 分类）；点击候选条「符」按钮打开同一个分类符号大全（左侧分类、右侧分节网格、点击直插），`emoji_enabled` 控制 emoji       |
 | 备份与模型 | Android 备份与模型下载                               | `cyime backup`（portable JSON/完整 ZIP，旧 `.cyime-keys.json` 只读兼容）、`cyime models`（目录、SHA-256 校验、回滚、离线模式、内置 X-ASR 语音模型） |
 | 语音       | 离线/流式听写、通话字幕、声纹、转写 Activity         | 长按可配置物理键听写、WAV→文本/SRT 转写、热词；`sherpa` feature 接真实推理；删除通话字幕、声纹与系统音频采集                                        |
 | 系统集成   | Android 生命周期、权限、前台服务、广播、磁贴         | Fcitx5 addon 配置、systemd 用户服务、`.desktop`、XDG；由发行版包管理器升级                                                                          |
@@ -43,7 +43,7 @@
 - **输入方案**：26 键全拼（`rime_ice`/`luna_pinyin`）、小鹤双拼、自然码双拼、五笔 86；可选 librime 后端接入更多 Rime 方案。
 - **输入与编辑**：候选选择、数字键选词、翻页、退格、Esc 取消、回车原始编码、Shift 中英切换、ASCII 直通；双拼辅助码（反引号触发）；整句编辑（含 `Ctrl+Return` 重新编辑）；候选遗忘/撤销；整句重排（仅 26 键全拼/小鹤双拼，可选模型）。
 - **标点与输出**：全角/半角、跟随方案、繁简转换、`ascii_mode`。
-- **符号与表情**：5234 条符号/emoji/颜文字、56 个分类；点候选条「符」按钮打开符号大全（左侧分类、右侧分节网格，点击符号直接上屏；含希腊/拉丁、平假名/片假名、数字序号、上下标、Emoji、颜文字等），``Ctrl+` `` 或扩展面板可打开引擎内符号搜索。
+- **符号与表情**：5234 条符号/emoji/颜文字、56 个分类；点击候选条「符」按钮打开符号大全（左侧分类、右侧分节网格，点击符号直接上屏；含希腊/拉丁、平假名/片假名、数字序号、上下标、Emoji、颜文字等）。
 - **语音**：长按可配置物理键听写、录音转文字（WAV/SRT）、热词、语音模型管理（内置 Vinput X-ASR，可安装/切换其他语音模型并热生效）。
 - **备份、设置与模型**：portable JSON/完整 ZIP 备份与冲突处理；169 个原版设置键的映射、中文/英文设置搜索；模型目录、安装、校验、回滚、离线模式。
 - **界面**：Fcitx5 候选栏与扩展面板、符号/表情面板、听写浮层、Qt6/QML 控制中心（`aurora`/`paper`/`midnight` 主题）。
@@ -51,7 +51,7 @@
 
 完整能力与边界见下方[功能总览](#功能总览)；移动端专属能力的删除清单见[明确删除](#明确删除移动端专属桌面不实现也不替代)。
 
-> **English summary**: CyIME Linux is a desktop port of the Android CyIME IME — original project: [Cyletix/CyIME](https://github.com/Cyletix/CyIME), original README: [CyIME/README.md](https://github.com/Cyletix/CyIME/blob/main/README.md) (GPL-3.0, ported from baseline `main@5f4d4b4ef`, version 1.16.12). It keeps the 26-key full pinyin and double pinyin (Xiaohe/natural code) input, wubi86, candidates/paging, sentence editor, aux-code, punctuation, a built-in symbol/emoji panel (5234 symbols/emoji/kaomoji, searchable categories, ``Ctrl+` `` shortcut), offline backup, model manager and settings migration. The core is a Rust workspace (10 crates, `cyime-core` state machine, `cyime-cli` daemon/CLI, optional librime/sherpa), with Fcitx5 addons under `addon/` and a Qt6/QML control center under `ui/`. Mobile-only features (T9, glide typing, soft keyboard, captions, SMS verification codes, OCR, handwriting/formula, cross-device sync, elder edition) are removed by design. GPL-3.0-only. See `docs/ARCHITECTURE.md` and `docs/settings-map.json`.
+> **English summary**: CyIME Linux is a desktop port of the Android CyIME IME — original project: [Cyletix/CyIME](https://github.com/Cyletix/CyIME), original README: [CyIME/README.md](https://github.com/Cyletix/CyIME/blob/main/README.md) (GPL-3.0, ported from baseline `main@5f4d4b4ef`, version 1.16.12). It keeps the 26-key full pinyin and double pinyin (Xiaohe/natural code) input, wubi86, candidates/paging, sentence editor, aux-code, punctuation, a built-in symbol/emoji panel (5234 symbols/emoji/kaomoji, browsable categories, opened from the candidate bar's 「符」 button), offline backup, model manager and settings migration. The core is a Rust workspace (10 crates, `cyime-core` state machine, `cyime-cli` daemon/CLI, optional librime/sherpa), with Fcitx5 addons under `addon/` and a Qt6/QML control center under `ui/`. Mobile-only features (T9, glide typing, soft keyboard, captions, SMS verification codes, OCR, handwriting/formula, cross-device sync, elder edition) are removed by design. GPL-3.0-only. See `docs/ARCHITECTURE.md` and `docs/settings-map.json`.
 
 ## 功能总览
 
@@ -62,7 +62,7 @@
 | 进阶       | 双拼辅助码（反引号触发）、sentence editor（含 `Ctrl+Return` 重新编辑）、forget/undo                                                | 保留/适配  | 由核心引擎状态机与内置词库实现                                                                                                                                                                                |
 | 整句重排   | `t9_rerank`/`t9_ngram`（历史前缀，仅 26 键全拼/小鹤双拼）                                                                          | 可选       | 模型不随仓库，经模型管理安装；T9 布局重排删除                                                                                                                                                                  |
 | 标点与输出 | 全角/半角、跟随方案、ASCII/全角模式、繁简                                                                                          | 保留       | `punctuation.mode` = `follow_scheme` / `ascii` / `full_width`                                                                                                                                                  |
-| 符号与表情 | 内置 5234 条符号/emoji/颜文字数据（56 个分类），支持分类浏览与关键词搜索；候选条「符」按钮打开符号大全（点击直插）；``Ctrl+` ``（Backquote，`toggle_symbol_panel`）打开/关闭引擎内符号搜索 | 保留       | 数据 `crates/cyime-core/resources/symbols.tsv`（随二进制内嵌）；`emoji_enabled` 控制 emoji 是否参与检索                                                                                                        |
+| 符号与表情 | 内置 5234 条符号/emoji/颜文字数据（56 个分类），支持分类浏览；点击候选条「符」按钮打开/关闭符号大全面板（点击直插） | 保留       | 数据 `crates/cyime-core/resources/symbols.tsv`（随 UI addon 内嵌）；`emoji_enabled` 控制 emoji 是否显示                                                                                                        |
 | 备份       | portable JSON、完整 ZIP、旧 `.cyime-keys.json` 只读兼容                                                                            | 保留       | `protocol/portable-backup.schema.json`；冲突模式 Merge/Replace/SettingsOnly                                                                                                                                    |
 | 设置       | 169 个 Android 键映射、TOML 配置、点路径 patch、中文/英文设置搜索、迁移 v1→v2→v3                                                   | 适配       | 6 kept / 14 adapted / 94 dropped_mobile_only / 55 legacy_unknown（`docs/settings-map.json`）                                                                                                                   |
 | 模型       | 目录与安装/校验/回滚、离线模式                                                                                                     | 适配       | `data/models/catalog.json` 7 个桌面模型（语音、整句重排、候选释义、翻译）；语音默认内置 Vinput X-ASR（`speech-vinput-xasr`，随安装包分发、只读不可卸载），在模型页安装或切换其他语音模型后自动写入配置并热生效 |
@@ -194,7 +194,7 @@ cyime-control-center
 - **语音**：默认 fixture 后端不加载真实模型；`sherpa` feature 需要 `CYIME_SHERPA_LIB_DIR` 与系统库；麦克风采集通过外部命令（`pw-record`/`parec`），不做系统音频/字幕/声纹。
 - **Rime 方案**：内置词库按 Android 源词库融合规则生成（base+ext+8105 约 86 万条带拼音/权重/声调词条，并应用 removed 过滤、domain/user/new/spoken floors、resultQuestion 与那/哪修正），支持全拼/小鹤/自然码与五笔 86；完整 Rime 方案仍需可选 `librime` 后端，librime 后端在缺少 `CYIME_LIBRIME_DIR` 时不会启用。
 - **整句重排**：仅 26 键全拼/小鹤双拼路径；模型需另行安装；默认模型不可用时不参与排序。
-- **符号与表情**：内置 5234 条符号/emoji/颜文字数据（56 个分类）随 `cyime-core` 内嵌，无需外部资源；`emoji_enabled=false` 时检索过滤 emoji；快捷键 `toggle_symbol_panel` 默认 ``Ctrl+` ``。
+- **符号与表情**：内置 5234 条符号/emoji/颜文字数据（56 个分类）随 UI addon 内嵌，无需外部资源；`emoji_enabled=false` 时面板隐藏 emoji；符号大全面板仅通过点击候选条「符」按钮打开/关闭。
 - **Linux 依赖现状**：`addon/fcitx5-cyime`、`addon/fcitx5-cyime-ui`、`ui/control-center` 均可用 CMake + Ninja 构建（见各自 README）；范围审计以 `cargo run -p xtask -- audit-scope` 零命中为通过标准。
 - **许可**：代码 GPL-3.0-only；模型、词典等第三方资产可能有各自许可（见 `packaging/README.md`）；商业分发前需逐项确认。
 

@@ -18,7 +18,7 @@ namespace cyime::ipc {
 namespace {
 
 constexpr uint32_t kMaxFrameBytes = 32u * 1024u * 1024u;
-constexpr uint32_t kProtocolVersion = 4;
+constexpr uint32_t kProtocolVersion = 5;
 constexpr const char *kClientVersion = "1.16.13";
 constexpr int64_t kConnectBackoffMs = 2000;
 

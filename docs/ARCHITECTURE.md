@@ -140,8 +140,8 @@ impl Engine {
 Key semantics (plan §3.5/§4.3/§5.2):
 * `KeyEvent.release == true` → accepted, no state change, no effects.
 * `KeyEvent.repeat == true` → accepted, no state change, no effects, except unmodified
-  `BackSpace` while composing, symbol panel, or sentence editor is active: it follows normal
-  backward-deletion routing (removing input code / aux code / symbol query / editor span one
+  `BackSpace` while composing or sentence editor is active: it follows normal
+  backward-deletion routing (removing input code / aux code / editor span one
   step per repeat). Once the composition is empty, subsequent repeat `BackSpace` events are
   ignored rather than forwarded. Hold-to-talk lives in the front end/daemon, not the key state
   machine.
@@ -166,19 +166,15 @@ Key semantics (plan §3.5/§4.3/§5.2):
 * `ForgetCandidate` → backend forget + `UndoForget` restores.
 * `EngineSnapshot.sentence_rescore_allowed` mirrors
   `schema_allows_sentence_rescore(schema_id, schema_kind)` && model available.
-* Symbol/emoji panel: `toggle_symbol_panel` (default ``Ctrl+` ``, Backquote) opens a
-  `SymbolSession` (`SymbolLevel::Root` category list or `Category(n)` entries, filtered by the
-  typed query and `emoji_enabled`); candidates carry `CandidateSource::Symbol` and commit with
-  `CommitSource::Symbol`. Data: `crates/cyime-core/resources/symbols.tsv` (5234 rows, 56 categories)
-  embedded via `include_str!`; `crates/cyime-core/src/symbols.rs` exposes `symbol_book()`.
-* UI symbol picker: the candidate bar's 「符」 button (`CandidateBar.symbolRequested`) opens the
-  addon's Qt/QML `ui/qml/SymbolPanel.qml` instead of injecting a key. The addon embeds
-  `symbols.tsv` as a Qt resource (`addon/fcitx5-cyime-ui/symbol_data.cpp`), groups it into
-  12 categories (common, punctuation, numbers, math/units, Greek/Latin, pinyin/zhuyin,
-  enclosed characters, Japanese, Korean, graphics/arrows, Emoji, kaomoji) with sections/chips and a grid.
-  Choosing a symbol resets any pending composition and calls `InputContext::commitString` on the
-  tracked input context, so it works without going through the Rust engine state machine; the
-  Rust `SymbolSession` remains available via the shortcut and extended panel.
+* Symbol/emoji panel: opened/closed only from the candidate bar's 「符」 button
+  (`CandidateBar.symbolRequested`, wired to `CyimeUI::onSymbolRequested()`), which shows the
+  Qt/QML `ui/qml/SymbolPanel.qml` panel; there is no engine keymap shortcut for it. The addon embeds
+  `crates/cyime-core/resources/symbols.tsv` (5234 rows, 56 categories) as a Qt resource
+  (`addon/fcitx5-cyime-ui/symbol_data.cpp`) and groups it into 12 categories (common, punctuation,
+  numbers, math/units, Greek/Latin, pinyin/zhuyin, enclosed characters, Japanese, Korean,
+  graphics/arrows, Emoji, kaomoji) with sections/chips and a grid. Choosing a symbol resets any
+  pending composition and calls `InputContext::commitString` on the tracked input context, so it
+  works without going through the Rust engine state machine.
 * `BuiltinBackend` ships a deterministic, compact dictionary (TSV resources in
   `crates/cyime-core/resources/`): pinyin full (rime_ice), Xiaohe/flypy double pinyin, natural
   code, wubi86 basic; user dictionary (pinned/forgotten/frequency) in memory + optional JSON file.
@@ -254,10 +250,12 @@ pub enum ConflictMode { Merge, Replace, SettingsOnly }
 * `SpeechWorker` implementing the `SpeechRequest`/`SpeechEvent` protocol (protocol::speech).
 * `AsrBackend` trait, `FixtureBackend` (deterministic), `SherpaBackend` (feature `sherpa`,
   links `libsherpa-onnx-c-api` when `CYIME_SHERPA_LIB_DIR` set, otherwise compile-time error).
-* `HoldToTalk` pure state machine: `HoldConfig { threshold_ms: 320, final_timeout_ms: 3000 }`,
+* `HoldToTalk` pure state machine: `HoldConfig { threshold_ms: 1000, final_timeout_ms: 3000 }`,
   events in (key down/up with code+timestamp, cancel, focus changed, final received, timeout) →
   actions out (StartSession { context_id, revision }, Stop, Cancel, PassthroughKey, Commit, ...).
-  Key repeat ignored; short press under threshold forwards the key unchanged; focus loss cancels
+  Key events pass through immediately while pending so the trigger key keeps its normal
+  function during the first second (e.g. Ctrl in Ctrl+C); key repeat is ignored after the
+  threshold fires; short press leaves the already-forwarded key untouched; focus loss cancels
   (never commit to new focus); stale revision/context final dropped.
 * Audio: WAV decode via `hound` (`audio.rs`), microphone via external recorder command (pipewire
   `pw-record`/pulse `parec`, configurable) streaming PCM; `transcribe` module: split segments,

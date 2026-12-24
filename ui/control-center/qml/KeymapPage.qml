@@ -16,7 +16,6 @@ ScrollView {
         { path: "keymap.select_candidate", title: "选择候选", hint: "默认：数字键 1-6，对应当前页第 1-6 个候选；声调键 7=一声 8=二声 9=三声 0=四声" },
         { path: "keymap.forget_candidate", title: "忘记候选 / 降低词频", hint: "默认：shift+Delete" },
         { path: "keymap.toggle_sentence_editor", title: "切换连句编辑", hint: "默认：ctrl+Return" },
-        { path: "keymap.toggle_symbol_panel", title: "打开/关闭符号与表情面板", hint: "默认：ctrl+grave（Ctrl + 数字行左侧的 ` 键）" },
         { path: "keymap.passthrough", title: "透传按键（直接交给应用）", hint: "默认：空" }
     ]
 
@@ -75,8 +74,7 @@ ScrollView {
         } else if (kind === "misc") {
             settingsBridge.set("keymap.forget_candidate", ["shift+Delete"])
             settingsBridge.set("keymap.toggle_sentence_editor", ["ctrl+Return"])
-            settingsBridge.set("keymap.toggle_symbol_panel", ["ctrl+grave"])
-            feedback.success("已恢复忘记候选 / 连句编辑 / 符号面板默认值")
+            feedback.success("已恢复忘记候选 / 连句编辑默认值")
         }
     }
 
@@ -104,7 +102,7 @@ ScrollView {
                     font.pixelSize: 13
                     Layout.preferredWidth: 140
                 }
-                ComboBox {
+                ThemedComboBox {
                     id: triggerModeCombo
                     Layout.preferredWidth: 280
                     model: [

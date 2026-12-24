@@ -11,7 +11,6 @@ pub(crate) struct CompiledKeymap {
     pub select_candidate: Vec<Binding>,
     pub forget_candidate: Vec<Binding>,
     pub toggle_sentence_editor: Vec<Binding>,
-    pub toggle_symbol_panel: Vec<Binding>,
     pub passthrough: Vec<Binding>,
 }
 
@@ -32,7 +31,6 @@ impl CompiledKeymap {
             select_candidate: compile_list(&merged.select_candidate),
             forget_candidate: compile_list(&merged.forget_candidate),
             toggle_sentence_editor: compile_list(&merged.toggle_sentence_editor),
-            toggle_symbol_panel: compile_list(&merged.toggle_symbol_panel),
             passthrough: compile_list(&merged.passthrough),
         }
     }

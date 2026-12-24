@@ -326,7 +326,7 @@ ScrollView {
 
             Label {
                 Layout.fillWidth: true
-                text: "默认按住阈值：320 ms（hold_threshold_ms）　·　默认收尾等待：3000 ms（final_timeout_ms）　·　默认切换模式：关（toggle_mode = false）"
+                text: "默认按住阈值：1000 ms（hold_threshold_ms）　·　默认收尾等待：3000 ms（final_timeout_ms）　·　默认切换模式：关（toggle_mode = false）"
                 color: themeBridge.textColor
                 font.pixelSize: 12
                 wrapMode: Text.Wrap

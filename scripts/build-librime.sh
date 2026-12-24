@@ -32,12 +32,13 @@ LIBRIME_REF="${LIBRIME_REF:-1.11.2}"
 
 # Optional plugins (librime's own plugin mechanism). Set SKIP_PLUGINS=1 to skip.
 SKIP_PLUGINS="${SKIP_PLUGINS:-0}"
+# Plugin commits are pinned; override *_REF explicitly to test another revision.
 LUA_REPO="${LUA_REPO:-https://github.com/hchunhui/librime-lua.git}"
-LUA_REF="${LUA_REF:-master}"
-OCTAGRAM_REPO="${OCTAGRAM_REPO:-https://github.com/rime/librime-octagram.git}"
-OCTAGRAM_REF="${OCTAGRAM_REF:-master}"
+LUA_REF="${LUA_REF:-e4f42df4b6fe12c448926cf6d0a46fe594d92d9f}"
+OCTAGRAM_REPO="${OCTAGRAM_REPO:-https://github.com/lotem/librime-octagram.git}"
+OCTAGRAM_REF="${OCTAGRAM_REF:-57d18b9f58e5284bd891d559f6bdd16cf60341e9}"
 PREDICT_REPO="${PREDICT_REPO:-https://github.com/rime/librime-predict.git}"
-PREDICT_REF="${PREDICT_REF:-master}"
+PREDICT_REF="${PREDICT_REF:-920bd41ebf6f9bf6855d14fbe80212e54e749791}"
 
 BUILD_TYPE="${BUILD_TYPE:-Release}"
 JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
@@ -74,7 +75,11 @@ clone_pinned() {
       fi
     fi
     log "cloning $repo @ $ref -> $dest"
-    git clone --depth 1 --branch "$ref" "$repo" "$dest"
+    mkdir -p "$dest"
+    git -C "$dest" init
+    git -C "$dest" remote add origin "$repo"
+    git -C "$dest" fetch --depth 1 origin "$ref"
+    git -C "$dest" checkout --detach FETCH_HEAD
   fi
 }
 

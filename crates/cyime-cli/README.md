@@ -57,7 +57,7 @@ cargo build -p cyime-cli
 
 ## 符号输入
 
-内置符号/表情面板由 `keymap.toggle_symbol_panel` 控制（默认 `Ctrl+\``，即 ``"ctrl+`"``），`config get keymap.toggle_symbol_panel` / `config set keymap.toggle_symbol_panel '["ctrl+`"]'` 可查看或修改；`emoji_enabled` 决定符号面板是否包含表情。全角/半角等模式通过 `toggle_mode` 命令切换。
+内置符号/表情面板仅通过点击候选条「符」按钮打开/关闭（无快捷键配置）；`emoji_enabled` 决定符号面板是否包含表情。全角/半角等模式通过 `toggle_mode` 命令切换。
 
 ## 已知偏差
 

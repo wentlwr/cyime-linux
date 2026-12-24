@@ -89,7 +89,6 @@ pub enum CommitSource {
     Association,
     DigitPhrase,
     Calculator,
-    Symbol,
     RawInput,
     AsciiPassthrough,
 }
@@ -102,7 +101,6 @@ impl From<CandidateSource> for CommitSource {
             CandidateSource::SentenceEdit => CommitSource::SentenceEdit,
             CandidateSource::DigitPhrase => CommitSource::DigitPhrase,
             CandidateSource::Calculator => CommitSource::Calculator,
-            CandidateSource::Symbol => CommitSource::Symbol,
         }
     }
 }

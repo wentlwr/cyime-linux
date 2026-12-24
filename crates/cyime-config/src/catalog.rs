@@ -86,7 +86,6 @@ static SPECS: &[RawSpec] = &[
     spec!("keymap.select_candidate", "选择候选键", "Select candidate keys", "keymap", "select,选择,候选,数字键", "string_list", NO_OPTS, "选择候选词的按键组合", "Key bindings for selecting candidates", true),
     spec!("keymap.forget_candidate", "忘记候选键", "Forget candidate keys", "keymap", "forget,删除,忘记,候选", "string_list", NO_OPTS, "从用户词库遗忘候选的按键组合", "Key bindings for forgetting a candidate", true),
     spec!("keymap.toggle_sentence_editor", "句子编辑键", "Sentence editor keys", "keymap", "sentence,editor,造句,句子编辑", "string_list", NO_OPTS, "切换句子编辑模式的按键组合", "Key bindings toggling the sentence editor", true),
-    spec!("keymap.toggle_symbol_panel", "符号面板快捷键", "Toggle symbol panel keys", "keymap", "symbol,emoji,符号,表情,面板,快捷键,符号输入", "string_list", NO_OPTS, "打开或关闭内置符号/表情面板的按键组合", "Key bindings toggling the built-in symbol/emoji panel", true),
     spec!("keymap.passthrough", "直通键", "Passthrough keys", "keymap", "passthrough,直通,透传", "string_list", NO_OPTS, "直接交给应用的按键组合", "Key bindings passed straight to the app", true),
     spec!("punctuation.mode", "标点模式", "Punctuation mode", "punctuation", "punctuation,标点,符号,全角,半角", "string", "follow_scheme,full_width,ascii", "标点输出模式：跟随方案/全角/半角", "Punctuation mode: follow scheme, full width, or ASCII", true),
     spec!("punctuation.full_width_map", "全角标点映射", "Full width punctuation map", "punctuation", "punctuation,map,标点映射,全角", "string_map", NO_OPTS, "ASCII 标点到全角标点的映射表", "Mapping from ASCII punctuation to full-width forms", true),

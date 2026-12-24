@@ -8,7 +8,6 @@ pub mod keymap;
 pub mod punctuation;
 pub mod sentence;
 pub mod stats;
-pub mod symbols;
 
 pub use backend::{
     Backend, BackendOptions, BackendReply, SentenceRescorer,

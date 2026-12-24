@@ -37,7 +37,6 @@ pub enum CandidateSource {
     DigitPhrase,
     Calculator,
     Learning,
-    Symbol,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

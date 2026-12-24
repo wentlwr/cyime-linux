@@ -35,6 +35,7 @@ FCITX_ADDON_DECLARE_FUNCTION(CyimeUI, setDictationError,
 FCITX_ADDON_DECLARE_FUNCTION(CyimeUI, showExtendedPanel, void());
 FCITX_ADDON_DECLARE_FUNCTION(CyimeUI, hideExtendedPanel, void());
 FCITX_ADDON_DECLARE_FUNCTION(CyimeUI, hideAllPanels, void());
+FCITX_ADDON_DECLARE_FUNCTION(CyimeUI, hideSymbolPanel, void());
 
 namespace fcitx {
 
@@ -56,12 +57,14 @@ public:
     void showExtendedPanel();
     void hideExtendedPanel();
     void hideAllPanels();
+    void hideSymbolPanel();
 
     FCITX_ADDON_EXPORT_FUNCTION(CyimeUI, showDictation);
     FCITX_ADDON_EXPORT_FUNCTION(CyimeUI, setDictationError);
     FCITX_ADDON_EXPORT_FUNCTION(CyimeUI, showExtendedPanel);
     FCITX_ADDON_EXPORT_FUNCTION(CyimeUI, hideExtendedPanel);
     FCITX_ADDON_EXPORT_FUNCTION(CyimeUI, hideAllPanels);
+    FCITX_ADDON_EXPORT_FUNCTION(CyimeUI, hideSymbolPanel);
 
 private:
     friend class ::CyimeUIBridge;
