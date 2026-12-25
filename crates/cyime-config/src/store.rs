@@ -29,7 +29,8 @@ pub struct ConfigStore {
 }
 
 fn parse_bytes(bytes: &[u8]) -> Result<ParsedDoc, ConfigError> {
-    let text = std::str::from_utf8(bytes).map_err(|e| ConfigError::Parse(format!("not UTF-8: {e}")))?;
+    let text =
+        std::str::from_utf8(bytes).map_err(|e| ConfigError::Parse(format!("not UTF-8: {e}")))?;
     let value: toml::Value = toml::from_str(text).map_err(|e| ConfigError::Parse(e.to_string()))?;
     let table = match value {
         toml::Value::Table(t) => t,
@@ -39,13 +40,19 @@ fn parse_bytes(bytes: &[u8]) -> Result<ParsedDoc, ConfigError> {
 }
 
 fn backup_path(path: &Path) -> PathBuf {
-    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("config.toml");
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("config.toml");
     path.with_file_name(format!("{name}.bak"))
 }
 
 fn corrupt_path(path: &Path) -> PathBuf {
-    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("config.toml");
-    let ts = chrono::Utc::now().format("%Y%m%dT%H%M%S%.3fZ");
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("config.toml");
+    let ts = cyime_protocol::timestamp::utc_filename_timestamp();
     let mut candidate = path.with_file_name(format!("{name}.corrupt-{ts}"));
     let mut n = 1;
     while candidate.exists() {
@@ -155,6 +162,15 @@ impl ConfigStore {
         }
     }
 
+    /// Parse a backup without modifying a profile or silently replacing bad values.
+    pub fn validate_backup(bytes: &[u8]) -> Result<Config, ConfigError> {
+        let text = std::str::from_utf8(bytes).map_err(|e| ConfigError::Parse(e.to_string()))?;
+        let table = toml::from_str(text).map_err(|e| ConfigError::Parse(e.to_string()))?;
+        crate::migrate::parse_config(table, true)
+            .map(|doc| doc.config)
+            .map_err(ConfigError::Parse)
+    }
+
     pub fn load_from_path(path: &Path) -> Result<Config, ConfigError> {
         let bytes = match fs::read(path) {
             Ok(b) => b,
@@ -223,9 +239,19 @@ impl ConfigStore {
     }
 
     pub fn patch(&self, patch: &ConfigPatchMap) -> Result<Config, ConfigError> {
+        self.patch_checked(patch, |_| Ok(()))
+    }
+
+    /// Validate against the live backend under the same lock as the read and write.
+    pub fn patch_checked(
+        &self,
+        patch: &ConfigPatchMap,
+        check: impl FnOnce(&Config) -> Result<(), ConfigError>,
+    ) -> Result<Config, ConfigError> {
         let _guard = self.lock_store()?;
-        let current = self.load();
+        let current = Self::load_from_path(&self.paths.config_file())?;
         let next = apply_patch(&current, patch)?;
+        check(&next)?;
         self.save_unlocked(&next)?;
         Ok(next)
     }

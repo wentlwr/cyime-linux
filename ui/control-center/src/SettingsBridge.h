@@ -8,12 +8,9 @@
 
 class DaemonClient;
 
-// Full default Config, mirroring cyime_protocol::settings::Config::default().
-QJsonObject cyimeDefaultConfig();
-
 // Holds a draft copy of the daemon Config. QML reads flat dotted-path values via
 // `fields` (e.g. fields["keymap.voice_trigger"]) and writes through set(); apply()
-// sends SetConfig (with a PatchConfig diff fallback) or falls back to `cyime config set`.
+// sends SetConfig or falls back to one atomic `cyime config patch`.
 class SettingsBridge : public QObject
 {
     Q_OBJECT
@@ -38,7 +35,7 @@ public:
     Q_INVOKABLE QVariant get(const QString &path) const;
     Q_INVOKABLE void set(const QString &path, const QVariant &value);
     Q_INVOKABLE QVariantMap apply();
-    Q_INVOKABLE void resetDefault();
+    Q_INVOKABLE bool resetDefault();
     Q_INVOKABLE QVariantMap refresh();
     Q_INVOKABLE QVariantMap discard();
     Q_INVOKABLE QVariantMap setSchema(const QString &id);
@@ -56,6 +53,7 @@ private:
     void adoptAppliedConfig(const QJsonObject &payload);
 
     DaemonClient *m_daemon = nullptr;
+    QJsonObject m_defaults;
     QJsonObject m_config;
     QJsonObject m_base;
     QVariantMap m_fields;

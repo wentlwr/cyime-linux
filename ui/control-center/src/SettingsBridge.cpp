@@ -11,151 +11,6 @@
 
 namespace {
 
-QJsonArray strings(std::initializer_list<const char *> values)
-{
-    QJsonArray arr;
-    for (const char *v : values) {
-        arr.append(QString::fromLatin1(v));
-    }
-    return arr;
-}
-QJsonObject defaultsObject()
-{
-    QJsonObject km;
-    km.insert(QStringLiteral("voice_trigger"), QJsonValue());
-    km.insert(QStringLiteral("voice_trigger_mode"), QStringLiteral("hold"));
-    km.insert(QStringLiteral("previous_page"), strings({"minus", "Up", "Page_Up"}));
-    km.insert(QStringLiteral("next_page"), strings({"equal", "plus", "Down", "Page_Down"}));
-    km.insert(QStringLiteral("select_candidate"), strings({"1", "2", "3", "4", "5", "6"}));
-    km.insert(QStringLiteral("forget_candidate"), strings({"shift+Delete"}));
-    km.insert(QStringLiteral("toggle_sentence_editor"), strings({"ctrl+Return"}));
-    km.insert(QStringLiteral("passthrough"), QJsonArray());
-
-    QJsonObject fullMap;
-    fullMap.insert(QStringLiteral(","), QStringLiteral("，"));
-    fullMap.insert(QStringLiteral("."), QStringLiteral("。"));
-    fullMap.insert(QStringLiteral("?"), QStringLiteral("？"));
-    fullMap.insert(QStringLiteral("!"), QStringLiteral("！"));
-    fullMap.insert(QStringLiteral(":"), QStringLiteral("："));
-    fullMap.insert(QStringLiteral(";"), QStringLiteral("；"));
-    fullMap.insert(QStringLiteral("'"), QStringLiteral("'"));
-    fullMap.insert(QStringLiteral("\""), QStringLiteral("\""));
-    fullMap.insert(QStringLiteral("("), QStringLiteral("（"));
-    fullMap.insert(QStringLiteral(")"), QStringLiteral("）"));
-    fullMap.insert(QStringLiteral("["), QStringLiteral("【"));
-    fullMap.insert(QStringLiteral("]"), QStringLiteral("】"));
-    fullMap.insert(QStringLiteral("<"), QStringLiteral("《"));
-    fullMap.insert(QStringLiteral(">"), QStringLiteral("》"));
-    fullMap.insert(QStringLiteral("\\"), QStringLiteral("、"));
-    QJsonObject punctuation;
-    punctuation.insert(QStringLiteral("mode"), QStringLiteral("follow_mode"));
-    punctuation.insert(QStringLiteral("full_width_map"), fullMap);
-    punctuation.insert(QStringLiteral("disabled_schemas"), strings({"luna_pinyin", "wubi86"}));
-
-    QJsonObject candidate;
-    candidate.insert(QStringLiteral("page_size"), 6);
-    candidate.insert(QStringLiteral("show_comment"), true);
-    candidate.insert(QStringLiteral("show_source_badge"), true);
-    candidate.insert(QStringLiteral("digits_select"), true);
-    candidate.insert(QStringLiteral("max_visible_rows"), 6);
-
-    QJsonObject appearance;
-    appearance.insert(QStringLiteral("theme"), QStringLiteral("aurora"));
-    appearance.insert(QStringLiteral("dark_mode"), false);
-    appearance.insert(QStringLiteral("font_family"), QStringLiteral("Noto Sans CJK SC"));
-    appearance.insert(QStringLiteral("font_size"), 18.0);
-    appearance.insert(QStringLiteral("candidate_font_size"), 20.0);
-    appearance.insert(QStringLiteral("layout"), QStringLiteral("horizontal"));
-    appearance.insert(QStringLiteral("opacity"), 0.97);
-    appearance.insert(QStringLiteral("corner_radius"), 12);
-    appearance.insert(QStringLiteral("show_vertical_candidates"), false);
-
-    QJsonObject engine;
-    engine.insert(QStringLiteral("rime_user_dir"), QStringLiteral("~/.local/share/cyime/rime"));
-    engine.insert(QStringLiteral("rime_shared_dir"), QStringLiteral("/usr/share/rime-data"));
-    engine.insert(QStringLiteral("rime_log_dir"), QStringLiteral("~/.local/state/cyime/rime"));
-    engine.insert(QStringLiteral("max_throughput_cps"), 0);
-    engine.insert(QStringLiteral("max_candidates"), 100);
-    engine.insert(QStringLiteral("max_sentence_length"), 32);
-    engine.insert(QStringLiteral("sentence_rescore"), true);
-    engine.insert(QStringLiteral("user_dict_predict"), true);
-    engine.insert(QStringLiteral("learn_punctuation"), false);
-    engine.insert(QStringLiteral("locale"), QStringLiteral("zh-CN"));
-
-    QJsonObject speech;
-    speech.insert(QStringLiteral("enabled"), true);
-    speech.insert(QStringLiteral("model_dir"), QString());
-    speech.insert(QStringLiteral("language"), QStringLiteral("zh"));
-    speech.insert(QStringLiteral("sample_rate"), 16000);
-    speech.insert(QStringLiteral("channels"), 1);
-    speech.insert(QStringLiteral("max_seconds"), 60);
-    speech.insert(QStringLiteral("vad"), true);
-    speech.insert(QStringLiteral("punctuation"), true);
-    speech.insert(QStringLiteral("partial_results"), true);
-    speech.insert(QStringLiteral("trigger"), QStringLiteral("hold_to_talk"));
-    speech.insert(QStringLiteral("engine"), QStringLiteral("sherpa-onnx-sensevoice"));
-
-    QJsonObject assistant;
-    assistant.insert(QStringLiteral("enabled"), false);
-    assistant.insert(QStringLiteral("provider"), QStringLiteral("openai-compatible"));
-    assistant.insert(QStringLiteral("base_url"), QStringLiteral("http://127.0.0.1:8080/v1"));
-    assistant.insert(QStringLiteral("model"), QStringLiteral("local"));
-    assistant.insert(QStringLiteral("api_key_env"), QStringLiteral("CYIME_ASSISTANT_API_KEY"));
-    assistant.insert(QStringLiteral("timeout_ms"), 30000);
-    assistant.insert(QStringLiteral("max_tokens"), 512);
-    assistant.insert(QStringLiteral("temperature_milli"), 700);
-    assistant.insert(QStringLiteral("reply_language"), QStringLiteral("zh-CN"));
-    assistant.insert(QStringLiteral("rewrite_styles"), strings({"polish", "formal", "casual", "concise", "expand"}));
-    assistant.insert(QStringLiteral("translate_targets"), strings({"en", "zh-Hans", "ja"}));
-    assistant.insert(QStringLiteral("stream"), true);
-
-    QJsonObject backup;
-    backup.insert(QStringLiteral("dir"), QStringLiteral("~/.local/share/cyime/backups"));
-    backup.insert(QStringLiteral("include_models"), false);
-    backup.insert(QStringLiteral("include_rime_user"), true);
-    backup.insert(QStringLiteral("include_settings"), true);
-    backup.insert(QStringLiteral("include_speech_config"), true);
-
-    QJsonObject keys;
-    keys.insert(QStringLiteral("set"), QJsonObject());
-    keys.insert(QStringLiteral("clear"), QJsonArray());
-
-    QJsonObject cfg;
-    cfg.insert(QStringLiteral("version"), 3);
-    cfg.insert(QStringLiteral("schema"), QStringLiteral("rime_ice"));
-    cfg.insert(QStringLiteral("ascii_mode"), false);
-    cfg.insert(QStringLiteral("full_width"), false);
-    cfg.insert(QStringLiteral("simplified_chinese"), false);
-    cfg.insert(QStringLiteral("emoji_enabled"), false);
-    cfg.insert(QStringLiteral("page_size"), 6);
-    cfg.insert(QStringLiteral("inline_preedit"), false);
-    cfg.insert(QStringLiteral("show_code_in_bar"), false);
-    cfg.insert(QStringLiteral("keymap"), km);
-    cfg.insert(QStringLiteral("punctuation"), punctuation);
-    cfg.insert(QStringLiteral("candidate"), candidate);
-    cfg.insert(QStringLiteral("appearance"), appearance);
-    cfg.insert(QStringLiteral("engine"), engine);
-    cfg.insert(QStringLiteral("speech"), speech);
-    cfg.insert(QStringLiteral("assistant"), assistant);
-    cfg.insert(QStringLiteral("backup"), backup);
-    cfg.insert(QStringLiteral("keys"), keys);
-    cfg.insert(QStringLiteral("legacy"), QJsonObject());
-    return cfg;
-}
-
-void mergeInto(QJsonObject &base, const QJsonObject &overlay)
-{
-    for (auto it = overlay.begin(); it != overlay.end(); ++it) {
-        if (it.value().isObject() && base.value(it.key()).isObject()) {
-            QJsonObject child = base.value(it.key()).toObject();
-            mergeInto(child, it.value().toObject());
-            base.insert(it.key(), child);
-        } else {
-            base.insert(it.key(), it.value());
-        }
-    }
-}
-
 void flattenInto(const QString &prefix, const QJsonValue &value, QVariantMap &out)
 {
     if (value.isObject()) {
@@ -174,7 +29,13 @@ void flattenInto(const QString &prefix, const QJsonValue &value, QVariantMap &ou
 
 void diffInto(const QString &prefix, const QJsonValue &before, const QJsonValue &after, QJsonObject &out)
 {
-    if (before.isObject() && after.isObject()) {
+    if (prefix == QLatin1String("version") || prefix == QLatin1String("legacy")) {
+        return;
+    }
+    // Both maps are editable leaves. Patch them as objects so reset can remove
+    // overrides, including punctuation keys that contain a literal dot.
+    if (before.isObject() && after.isObject() && prefix != QLatin1String("keys.set") &&
+        prefix != QLatin1String("punctuation.full_width_map")) {
         const QJsonObject b = before.toObject();
         const QJsonObject a = after.toObject();
         for (auto it = a.begin(); it != a.end(); ++it) {
@@ -194,29 +55,19 @@ void diffInto(const QString &prefix, const QJsonValue &before, const QJsonValue 
     }
 }
 
-QString cliValueText(const QJsonValue &value)
-{
-    QJsonArray wrapper;
-    wrapper.append(value);
-    QByteArray bytes = QJsonDocument(wrapper).toJson(QJsonDocument::Compact);
-    if (bytes.startsWith('[') && bytes.endsWith(']')) {
-        bytes = bytes.mid(1, bytes.size() - 2).trimmed();
-    }
-    return QString::fromUtf8(bytes);
-}
-
 } // namespace
-
-QJsonObject cyimeDefaultConfig()
-{
-    return defaultsObject();
-}
 
 SettingsBridge::SettingsBridge(DaemonClient *daemon, QObject *parent)
     : QObject(parent)
     , m_daemon(daemon)
 {
-    setLoadedConfig(QJsonObject(), QStringLiteral("defaults"));
+    if (m_daemon && m_daemon->cliAvailable()) {
+        const auto result = m_daemon->callCliJson({QStringLiteral("config"), QStringLiteral("defaults")}, 5000);
+        if (result.value(QStringLiteral("ok")).toBool()) {
+            m_defaults = result.value(QStringLiteral("data")).toObject();
+        }
+    }
+    setLoadedConfig(m_defaults, QStringLiteral("defaults"));
 }
 
 QString SettingsBridge::sourceLabel() const
@@ -275,10 +126,8 @@ void SettingsBridge::recomputeFields()
 
 void SettingsBridge::setLoadedConfig(const QJsonObject &loaded, const QString &source)
 {
-    QJsonObject merged = cyimeDefaultConfig();
-    mergeInto(merged, loaded);
-    m_config = merged;
-    m_base = merged;
+    m_config = loaded;
+    m_base = loaded;
     m_source = source;
     m_dirty = false;
     m_lastError.clear();
@@ -291,17 +140,11 @@ void SettingsBridge::setLoadedConfig(const QJsonObject &loaded, const QString &s
 
 void SettingsBridge::adoptAppliedConfig(const QJsonObject &payload)
 {
-    QJsonObject merged = m_config;
     if (payload.value(QStringLiteral("type")).toString() == QLatin1String("config")) {
-        QJsonObject returned = payload;
-        returned.remove(QStringLiteral("type"));
-        QJsonObject full = cyimeDefaultConfig();
-        mergeInto(full, merged);
-        mergeInto(full, returned);
-        merged = full;
+        m_config = payload;
+        m_config.remove(QStringLiteral("type"));
     }
-    m_config = merged;
-    m_base = merged;
+    m_base = m_config;
     m_source = QStringLiteral("daemon");
     m_dirty = false;
     m_lastError.clear();
@@ -338,7 +181,7 @@ QVariantMap SettingsBridge::refresh()
         }
         m_lastError = cli.value(QStringLiteral("message")).toString(QStringLiteral("cyime config get 失败"));
     } else {
-        m_lastError = QStringLiteral("守护进程未连接，且未找到 cyime CLI；当前显示内置默认配置");
+        m_lastError = QStringLiteral("守护进程未连接，且未找到 cyime CLI");
     }
     emit statusChanged();
     return QVariantMap{{QStringLiteral("ok"), false}, {QStringLiteral("code"), QStringLiteral("offline")},
@@ -405,55 +248,15 @@ QVariantMap SettingsBridge::apply()
         emit statusChanged();
         return QVariantMap{{QStringLiteral("ok"), false}, {QStringLiteral("transport"), true}, {QStringLiteral("message"), m_lastError}};
     }
-    QStringList appliedKeys;
-    QString failedKey;
-    for (auto it = diff.begin(); it != diff.end(); ++it) {
-        const QJsonObject cli = m_daemon->callCliJson(
-            {QStringLiteral("config"), QStringLiteral("set"), it.key(), cliValueText(it.value())}, 10000);
-        if (!cli.value(QStringLiteral("ok")).toBool()) {
-            failedKey = it.key();
-            m_lastError = cli.value(QStringLiteral("message")).toString(QStringLiteral("配置写入失败"));
-            break;
-        }
-        appliedKeys.append(it.key());
-    }
-    if (!failedKey.isEmpty()) {
-        const auto backwardValue = [this](const QString &path) {
-            QJsonValue cur = m_base;
-            const QStringList parts = path.split(QLatin1Char('.'), Qt::SkipEmptyParts);
-            for (const QString &part : parts) {
-                if (!cur.isObject()) {
-                    return QJsonValue(QJsonValue::Undefined);
-                }
-                cur = cur.toObject().value(part);
-            }
-            return parts.isEmpty() ? QJsonValue(QJsonValue::Undefined) : cur;
-        };
-        QStringList rollbackFailures;
-        for (auto i = appliedKeys.size(); i-- > 0;) {
-            const QJsonValue original = backwardValue(appliedKeys.at(i));
-            if (original.isUndefined()) {
-                // CLI has no `config unset`; a newly created key cannot be restored here.
-                rollbackFailures.append(appliedKeys.at(i));
-                continue;
-            }
-            const QJsonObject rollback = m_daemon->callCliJson(
-                {QStringLiteral("config"), QStringLiteral("set"), appliedKeys.at(i), cliValueText(original)}, 10000);
-            if (!rollback.value(QStringLiteral("ok")).toBool()) {
-                rollbackFailures.append(appliedKeys.at(i));
-            }
-        }
-        QString message = QStringLiteral("写入 %1 失败：%2").arg(failedKey, m_lastError);
-        if (!appliedKeys.isEmpty()) {
-            message += rollbackFailures.isEmpty()
-                           ? QStringLiteral("；已回滚此前写入的 %1 项配置").arg(appliedKeys.size())
-                           : QStringLiteral("；回滚失败的项：%1").arg(rollbackFailures.join(QStringLiteral(", ")));
-        }
+    const auto changes = QString::fromUtf8(QJsonDocument(diff).toJson(QJsonDocument::Compact));
+    const auto reply = m_daemon->callCliJson(
+        {QStringLiteral("config"), QStringLiteral("patch"), changes}, 10000);
+    if (!reply.value(QStringLiteral("ok")).toBool() || !reply.value(QStringLiteral("data")).isObject()) {
+        m_lastError = reply.value(QStringLiteral("message")).toString(QStringLiteral("配置写入失败"));
         emit statusChanged();
-        return QVariantMap{{QStringLiteral("ok"), false}, {QStringLiteral("applied"), false},
-                           {QStringLiteral("rolledBack"), rollbackFailures.isEmpty()},
-                           {QStringLiteral("message"), message}};
+        return QVariantMap{{QStringLiteral("ok"), false}, {QStringLiteral("message"), m_lastError}};
     }
+    m_config = reply.value(QStringLiteral("data")).toObject();
     m_base = m_config;
     m_dirty = false;
     m_source = QStringLiteral("cli");
@@ -466,14 +269,23 @@ QVariantMap SettingsBridge::apply()
                        {QStringLiteral("message"), QStringLiteral("守护进程未连接：已通过 cyime CLI 写入 %1 项配置").arg(diff.size())}};
 }
 
-void SettingsBridge::resetDefault()
+bool SettingsBridge::resetDefault()
 {
-    m_config = cyimeDefaultConfig();
+    if (m_defaults.isEmpty()) {
+        m_lastError = QStringLiteral("无法从 cyime config defaults 读取默认配置，请检查 CLI 版本");
+        emit statusChanged();
+        return false;
+    }
+    m_config = m_defaults;
+    if (m_base.contains(QStringLiteral("legacy"))) {
+        m_config.insert(QStringLiteral("legacy"), m_base.value(QStringLiteral("legacy")));
+    }
     m_dirty = true;
     recomputeFields();
     emit configChanged();
     emit dirtyChanged();
     emit draftReloaded();
+    return true;
 }
 
 QVariantMap SettingsBridge::setSchema(const QString &id)

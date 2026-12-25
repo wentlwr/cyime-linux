@@ -29,9 +29,9 @@ qt_add_executable(cyime-control-center
     src/Paths.h
 )
 
-target_compile_definitions(cyime-control-center PRIVATE
-    CYIME_SOURCE_DATA_DIR="${CYIME_SOURCE_DATA_DIR}"
-)
+if(NOT DEFINED ENV{CYIME_PACKAGED})
+    target_compile_definitions(cyime-control-center PRIVATE CYIME_SOURCE_DATA_DIR="${CYIME_SOURCE_DATA_DIR}")
+endif()
 target_include_directories(cyime-control-center PRIVATE src)
 target_link_libraries(cyime-control-center PRIVATE
     Qt6::Core

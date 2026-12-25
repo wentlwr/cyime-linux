@@ -324,7 +324,10 @@ ScrollView {
                 Button {
                     text: "恢复内置默认配置（草稿）"
                     onClicked: {
-                        settingsBridge.resetDefault()
+                        if (!settingsBridge.resetDefault()) {
+                            feedback.fail(settingsBridge.lastError)
+                            return
+                        }
                         feedback.success("已恢复内置默认配置草稿；确认无误后点击右上角“应用配置”写入守护进程。")
                     }
                 }

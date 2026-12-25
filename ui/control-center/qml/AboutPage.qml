@@ -32,13 +32,11 @@ ScrollView {
                 Label { text: "应用版本"; color: themeBridge.subtext; font.pixelSize: 12 }
                 Label { text: String(appInfo.version || "1.16.13"); color: themeBridge.textColor; font.pixelSize: 12 }
                 Label { text: "控制面协议版本"; color: themeBridge.subtext; font.pixelSize: 12 }
-                Label { text: "v" + String(appInfo.protocolVersion || 4); color: themeBridge.textColor; font.pixelSize: 12 }
+                Label { text: "v" + String(appInfo.protocolVersion || 5); color: themeBridge.textColor; font.pixelSize: 12 }
                 Label { text: "组件标识"; color: themeBridge.subtext; font.pixelSize: 12 }
                 Label { text: "cyime-control-center"; color: themeBridge.textColor; font.pixelSize: 12 }
                 Label { text: "Qt 运行时"; color: themeBridge.subtext; font.pixelSize: 12 }
                 Label { text: String(appInfo.qtVersion || ""); color: themeBridge.textColor; font.pixelSize: 12 }
-                Label { text: "源码数据目录"; color: themeBridge.subtext; font.pixelSize: 12 }
-                Label { Layout.fillWidth: true; text: String(appInfo.sourceDataDir || ""); color: themeBridge.subtext; font.pixelSize: 12; wrapMode: Text.Wrap }
             }
         }
 
@@ -87,7 +85,7 @@ ScrollView {
 
             Label {
                 Layout.fillWidth: true
-                text: "· docs/ARCHITECTURE.md（Front ends / cyime-ipc / XDG paths 节）\n· crates/cyime-protocol/src/ipc.rs（ControlRequest / ControlSuccess / ControlError）\n· crates/cyime-protocol/src/settings.rs（Config 全部字段）"
+                text: "· README.md（构建、使用和配置路径）\n· crates/cyime-protocol/src/ipc.rs（控制协议）\n· crates/cyime-protocol/src/settings.rs（配置字段）"
                 color: themeBridge.textColor
                 font.pixelSize: 12
                 lineHeight: 1.3

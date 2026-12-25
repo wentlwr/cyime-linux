@@ -28,7 +28,10 @@ jobs:
             git-lfs \
             github-cli \
             hicolor-icon-theme \
+            icu \
             json-c \
+            libzip \
+            wayland \
             ninja \
             pkgconf \
             qt6-base \

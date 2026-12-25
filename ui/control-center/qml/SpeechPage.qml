@@ -188,41 +188,10 @@ ScrollView {
                     font.pixelSize: 13
                     Layout.preferredWidth: 140
                 }
-                SpinBox {
-                    id: sampleRateSpin
-                    from: 8000
-                    to: 48000
-                    stepSize: 1000
-                    editable: true
-                    onValueModified: {
-                        settingsBridge.set("speech.sample_rate", sampleRateSpin.value)
-                        feedback.success("采样率已设为 " + sampleRateSpin.value + " Hz（草稿）")
-                    }
-                }
-                Binding {
-                    target: sampleRateSpin
-                    property: "value"
-                    value: Number(page.fields["speech.sample_rate"] || 16000)
-                }
                 Label {
-                    text: "声道数"
+                    text: "16000 · 单声道"
                     color: themeBridge.textColor
                     font.pixelSize: 13
-                }
-                SpinBox {
-                    id: channelsSpin
-                    from: 1
-                    to: 2
-                    editable: false
-                    onValueModified: {
-                        settingsBridge.set("speech.channels", channelsSpin.value)
-                        feedback.success("声道数已设为 " + channelsSpin.value + "（草稿）")
-                    }
-                }
-                Binding {
-                    target: channelsSpin
-                    property: "value"
-                    value: Number(page.fields["speech.channels"] || 1)
                 }
                 Label {
                     text: "最长时长 (秒)"

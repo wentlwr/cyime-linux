@@ -63,6 +63,7 @@ struct Snapshot {
     bool simplified_chinese = false;
     bool emoji_enabled = false;
     bool composing = false;
+    bool editing = false;
     std::string input_code;
     Preedit preedit;
     std::vector<Candidate> candidates;

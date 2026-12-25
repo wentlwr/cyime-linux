@@ -7,8 +7,8 @@ use regex::Regex;
 
 use crate::types::{AlgebraRequest, AlgebraResult, ScriptEntry, SpellingEntry};
 
-pub const K_ABBREVIATION_PENALTY: f64 = -0.6931471805599453;
-pub const K_FUZZY_SPELLING_PENALTY: f64 = -0.6931471805599453;
+pub const K_ABBREVIATION_PENALTY: f64 = -std::f64::consts::LN_2;
+pub const K_FUZZY_SPELLING_PENALTY: f64 = -std::f64::consts::LN_2;
 pub const K_CORRECTION_PENALTY: f64 = -4.605170185988091;
 
 /// `cyime::algo::SpellingType`; declaration order is significant because
@@ -352,9 +352,7 @@ pub struct Calculus;
 impl Calculus {
     fn parse(definition: &str) -> Option<Calculation> {
         let bytes = definition.as_bytes();
-        let separator = bytes
-            .iter()
-            .position(|&b| !b.is_ascii_lowercase())?;
+        let separator = bytes.iter().position(|&b| !b.is_ascii_lowercase())?;
         let separator = bytes[separator];
         let mut args: Vec<String> = Vec::new();
         let mut start = 0usize;
@@ -491,12 +489,7 @@ fn add_syllable(script: &mut Script, syllable: &str) -> bool {
     true
 }
 
-fn merge_script(
-    script: &mut Script,
-    s: &str,
-    sp: &SpellingProperties,
-    spellings: &[Spelling],
-) {
+fn merge_script(script: &mut Script, s: &str, sp: &SpellingProperties, spellings: &[Spelling]) {
     let entry = script.entry(s.to_string()).or_default();
     for x in spellings {
         let mut y = x.clone();
@@ -561,12 +554,7 @@ impl Projection {
                 if applied {
                     modified = true;
                     if !calculation.deletion {
-                        merge_script(
-                            &mut temp,
-                            key,
-                            &SpellingProperties::default(),
-                            spellings,
-                        );
+                        merge_script(&mut temp, key, &SpellingProperties::default(), spellings);
                     }
                     if calculation.addition && !spelling.str.is_empty() {
                         merge_script(&mut temp, &spelling.str, &spelling.properties, spellings);
@@ -679,10 +667,7 @@ pub fn algebra_by_part(request: &AlgebraRequest) -> AlgebraResult {
         };
     };
     let syllables: BTreeSet<String> = request.syllables.iter().cloned().collect();
-    let delimiter = request
-        .delimiter
-        .clone()
-        .unwrap_or_else(|| "'".to_string());
+    let delimiter = request.delimiter.clone().unwrap_or_else(|| "'".to_string());
     let mut script = Script::new();
     let applied = apply_algebra_by_part(&projection, &syllables, &delimiter, &mut script);
     AlgebraResult {

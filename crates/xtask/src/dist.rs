@@ -4,8 +4,7 @@
 
 use std::fs;
 use std::path::Path;
-
-use walkdir::WalkDir;
+use std::process::Command;
 
 use crate::util::{now_rfc3339, sha256_hex, target_dir, workspace_root};
 
@@ -39,11 +38,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut copied: Vec<String> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
 
-    for (src, dst) in [
-        ("data/themes", "share/cyime/themes"),
-        ("data/models", "share/cyime/models"),
-    ] {
-        copy_dir(&root.join(src), &stage.join(dst), &mut copied)?;
+    // Keep the same runtime data set as the distribution packages.
+    let assets = Command::new("bash")
+        .arg(root.join("packaging/check-layout.sh"))
+        .arg("--list-data")
+        .output()
+        .map_err(|e| format!("list runtime data: {e}"))?;
+    if !assets.status.success() {
+        return Err(String::from_utf8_lossy(&assets.stderr).into_owned());
+    }
+    for path in String::from_utf8(assets.stdout).map_err(|e| e.to_string())?.lines() {
+        let from = root.join("data").join(path);
+        let to = stage.join("share/cyime").join(path);
+        copy_file(&from, &to, &mut copied, &stage)?;
     }
     for (src, dst) in [
         ("packaging/fcitx5/cyime.conf", "share/fcitx5/addon/cyime.conf"),
@@ -51,6 +58,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         ("packaging/fcitx5/cyime.im.conf", "share/fcitx5/inputmethod/cyime.conf"),
         ("packaging/systemd/cyime-daemon.service", "lib/systemd/user/cyime-daemon.service"),
         ("packaging/desktop/cyime-control-center.desktop", "share/applications/cyime-control-center.desktop"),
+        ("third_party/sherpa-onnx/lib/libonnxruntime.so", "lib/cyime/libonnxruntime.so"),
+        ("third_party/sherpa-onnx/lib/libsherpa-onnx-c-api.so", "lib/cyime/libsherpa-onnx-c-api.so"),
+        ("NOTICE.md", "share/licenses/cyime/NOTICE.md"),
         ("LICENSE", "share/licenses/cyime/LICENSE"),
     ] {
         let from = root.join(src);
@@ -62,10 +72,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
 
-    let release = root.join("target").join("release");
+    let release = target_dir().join("release");
     for (src, dst) in [
         (release.join("cyime"), "bin/cyime"),
-        (release.join("libcyime_core.a"), "lib/libcyime_core.a"),
         (root.join("ui/control-center/build/cyime-control-center"), "bin/cyime-control-center"),
         (root.join("addon/fcitx5-cyime/build/libcyime.so"), "lib/fcitx5/libcyime.so"),
         (root.join("addon/fcitx5-cyime-ui/build/libcyime-ui.so"), "lib/fcitx5/libcyime-ui.so"),
@@ -74,14 +83,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
             copy_file(&src, &stage.join(dst), &mut copied, &stage)?;
         } else {
             missing.push(src.strip_prefix(&root).unwrap_or(&src).to_string_lossy().to_string());
-        }
-    }
-
-    if edition == "full" {
-        // Full edition bundles the builtin models directory only when models are staged in data/models/models.
-        let models = root.join("data/models/models");
-        if models.is_dir() {
-            copy_dir(&models, &stage.join("share/cyime/models/models"), &mut copied)?;
         }
     }
 
@@ -103,21 +104,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
         copied.len(),
         manifest["missing_optional"].as_array().map(|a| a.len()).unwrap_or(0)
     );
-    Ok(())
-}
-
-fn copy_dir(from: &Path, to: &Path, copied: &mut Vec<String>) -> Result<(), String> {
-    if !from.is_dir() {
-        return Ok(());
-    }
-    for entry in WalkDir::new(from) {
-        let entry = entry.map_err(|e| format!("walk {}: {e}", from.display()))?;
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        let rel = entry.path().strip_prefix(from).map_err(|e| e.to_string())?;
-        copy_file(entry.path(), &to.join(rel), copied, to)?;
-    }
     Ok(())
 }
 

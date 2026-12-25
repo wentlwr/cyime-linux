@@ -1,18 +1,19 @@
 # Build outputs (workspace, nested addon/UI builds)
-/target
-/target-work
-/release
+target/
+target-work/
+build/
+/release/
 # Arch makepkg artifacts prepared under packaging/arch
 packaging/arch/*.tar.gz
 packaging/arch/*.pkg.tar
-**/target-work/
-**/build/
+packaging/arch/src/
+packaging/arch/pkg/
+packaging/arch/SHA256SUMS
 *.swp
 *.tmp
 .cache/
 .agent-teams/
 .openidea/
-**/tests/
 __pycache__/
 *.pyc
 *.pyo

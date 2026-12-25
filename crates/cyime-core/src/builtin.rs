@@ -5,9 +5,9 @@ use cyime_protocol::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
 
 const PINYIN_TSV: &str = include_str!("../resources/pinyin_dict.tsv");
 const WUBI_TSV: &str = include_str!("../resources/wubi86_dict.tsv");
@@ -29,37 +29,39 @@ fn english_words() -> &'static [&'static str] {
 }
 
 const SYLLABLES: &[&str] = &[
-    "de", "shi", "yi", "ji", "wo", "ta", "you", "zai", "zhi", "ren", "li", "zhe", "ge", "zi", "zhei",
-    "qi", "xiang", "wei", "di", "da", "dao", "lai", "jiu", "zhong", "shang", "qing", "shen", "jian",
-    "ye", "xiao", "ma", "huo", "guo", "na", "hui", "shuo", "mei", "jing", "xi", "he", "er", "wu",
-    "sheng", "dan", "yao", "yu", "hai", "fang", "jin", "xia", "en", "si", "shou", "hou", "qu", "eng",
-    "jie", "hao", "ba", "yan", "xing", "fu", "kan", "jia", "zuo", "hua", "dui", "ran", "tian", "yuan",
-    "dei", "bu", "zhang", "xie", "chang", "cheng", "xian", "fa", "qian", "bei", "zhu", "zheng", "ming",
-    "a", "lian", "jiao", "gong", "bian", "an", "liang", "chu", "dian", "yin", "ru", "ci", "wen", "xin",
-    "wang", "dong", "tou", "shu", "bi", "zhen", "tong", "gan", "duo", "ying", "hu", "wan", "mian", "fan",
-    "ju", "hen", "ke", "guan", "yang", "jiang", "kai", "ban", "xue", "yong", "jue", "bao", "cai", "le",
-    "feng", "ting", "ling", "fen", "bai", "lao", "suo", "dang", "dai", "fei", "nan", "xu", "bing", "gao",
-    "nian", "gu", "o", "mo", "la", "shan", "zhao", "mu", "liu", "ding", "shai", "zui", "tai", "cong",
-    "shui", "lu", "ti", "que", "chi", "quan", "nv", "san", "ya", "zhan", "zou", "rang", "sui", "ben",
-    "gei", "hang", "du", "tu", "deng", "huan", "yue", "shao", "man", "guang", "su", "ai", "kou", "zen",
-    "han", "kong", "luo", "chen", "qiang", "gen", "chuan", "zu", "yun", "kuai", "qin", "gai", "wai",
-    "tiao", "lin", "lei", "tan", "ping", "mi", "huang", "gui", "zao", "qie", "se", "ni", "e", "bie",
-    "zhou", "chao", "duan", "cha", "hong", "zong", "gang", "qiu", "long", "ri", "xiu", "zhuan", "geng",
-    "bo", "ku", "zhuang", "sha", "biao", "che", "meng", "chong", "pai", "tao", "dou", "xiong", "she",
-    "hei", "xuan", "song", "ze", "po", "gou", "pa", "rong", "pi", "nei", "men", "diao", "pian", "bang",
-    "suan", "mao", "tuo", "mang", "te", "tui", "kuang", "hun", "leng", "xun", "wa", "pao", "qiao", "jun",
-    "mai", "lan", "guai", "shuang", "lun", "nao", "lv", "min", "can", "chan", "ruo", "lang", "shei",
-    "chuang", "ceng", "cao", "pu", "cuo", "chou", "lou", "pin", "pang", "cun", "pei", "ha", "chun", "dun",
-    "nu", "liao", "nai", "zhuo", "zhun", "pan", "piao", "nong", "tang", "peng", "re", "luan", "tie",
-    "miao", "tuan", "lie", "shun", "zan", "heng", "cang", "ce", "zha", "juan", "mou", "niang", "kao",
-    "zhui", "ning", "qun", "sun", "niu", "ken", "ao", "kang", "reng", "gua", "rou", "sai", "nin", "ka",
-    "huai", "cui", "kui", "shuai", "fo", "ou", "die", "fou", "chui", "lve", "teng", "kun", "rao", "sao",
-    "cu", "rui", "kuo", "sang", "mie", "zun", "kuan", "bin", "gun", "nuo", "zhai", "zeng", "ruan", "sa",
-    "sou", "sen", "niao", "kua", "zang", "qiong", "chai", "diu", "ne", "ca", "za", "nie", "pen", "tun",
-    "beng", "shua", "zei", "zhua", "nuan", "ga", "zuan", "jiong", "run", "ang", "cou", "weng", "keng",
-    "cuan", "pie", "seng", "nang", "nen", "neng", "yo", "chuai", "zhuai", "chuo", "nve", "miu", "shuan",
-    "cen", "pou", "qia", "tei", "me", "lo", "cei", "dia", "ei", "nou", "kei", "lia", "den", "chua",
-    "biang", "fiao", "rua",
+    "de", "shi", "yi", "ji", "wo", "ta", "you", "zai", "zhi", "ren", "li", "zhe", "ge", "zi",
+    "zhei", "qi", "xiang", "wei", "di", "da", "dao", "lai", "jiu", "zhong", "shang", "qing",
+    "shen", "jian", "ye", "xiao", "ma", "huo", "guo", "na", "hui", "shuo", "mei", "jing", "xi",
+    "he", "er", "wu", "sheng", "dan", "yao", "yu", "hai", "fang", "jin", "xia", "en", "si", "shou",
+    "hou", "qu", "eng", "jie", "hao", "ba", "yan", "xing", "fu", "kan", "jia", "zuo", "hua", "dui",
+    "ran", "tian", "yuan", "dei", "bu", "zhang", "xie", "chang", "cheng", "xian", "fa", "qian",
+    "bei", "zhu", "zheng", "ming", "a", "lian", "jiao", "gong", "bian", "an", "liang", "chu",
+    "dian", "yin", "ru", "ci", "wen", "xin", "wang", "dong", "tou", "shu", "bi", "zhen", "tong",
+    "gan", "duo", "ying", "hu", "wan", "mian", "fan", "ju", "hen", "ke", "guan", "yang", "jiang",
+    "kai", "ban", "xue", "yong", "jue", "bao", "cai", "le", "feng", "ting", "ling", "fen", "bai",
+    "lao", "suo", "dang", "dai", "fei", "nan", "xu", "bing", "gao", "nian", "gu", "o", "mo", "la",
+    "shan", "zhao", "mu", "liu", "ding", "shai", "zui", "tai", "cong", "shui", "lu", "ti", "que",
+    "chi", "quan", "nv", "san", "ya", "zhan", "zou", "rang", "sui", "ben", "gei", "hang", "du",
+    "tu", "deng", "huan", "yue", "shao", "man", "guang", "su", "ai", "kou", "zen", "han", "kong",
+    "luo", "chen", "qiang", "gen", "chuan", "zu", "yun", "kuai", "qin", "gai", "wai", "tiao",
+    "lin", "lei", "tan", "ping", "mi", "huang", "gui", "zao", "qie", "se", "ni", "e", "bie",
+    "zhou", "chao", "duan", "cha", "hong", "zong", "gang", "qiu", "long", "ri", "xiu", "zhuan",
+    "geng", "bo", "ku", "zhuang", "sha", "biao", "che", "meng", "chong", "pai", "tao", "dou",
+    "xiong", "she", "hei", "xuan", "song", "ze", "po", "gou", "pa", "rong", "pi", "nei", "men",
+    "diao", "pian", "bang", "suan", "mao", "tuo", "mang", "te", "tui", "kuang", "hun", "leng",
+    "xun", "wa", "pao", "qiao", "jun", "mai", "lan", "guai", "shuang", "lun", "nao", "lv", "min",
+    "can", "chan", "ruo", "lang", "shei", "chuang", "ceng", "cao", "pu", "cuo", "chou", "lou",
+    "pin", "pang", "cun", "pei", "ha", "chun", "dun", "nu", "liao", "nai", "zhuo", "zhun", "pan",
+    "piao", "nong", "tang", "peng", "re", "luan", "tie", "miao", "tuan", "lie", "shun", "zan",
+    "heng", "cang", "ce", "zha", "juan", "mou", "niang", "kao", "zhui", "ning", "qun", "sun",
+    "niu", "ken", "ao", "kang", "reng", "gua", "rou", "sai", "nin", "ka", "huai", "cui", "kui",
+    "shuai", "fo", "ou", "die", "fou", "chui", "lve", "teng", "kun", "rao", "sao", "cu", "rui",
+    "kuo", "sang", "mie", "zun", "kuan", "bin", "gun", "nuo", "zhai", "zeng", "ruan", "sa", "sou",
+    "sen", "niao", "kua", "zang", "qiong", "chai", "diu", "ne", "ca", "za", "nie", "pen", "tun",
+    "beng", "shua", "zei", "zhua", "nuan", "ga", "zuan", "jiong", "run", "ang", "cou", "weng",
+    "keng", "cuan", "pie", "seng", "nang", "nen", "neng", "yo", "chuai", "zhuai", "chuo", "nve",
+    "miu", "shuan", "cen", "pou", "qia", "tei", "me", "lo", "cei", "dia", "ei", "nou", "kei",
+    "lia", "den", "chua", "biang", "fiao", "rua",
 ];
 
 fn syllables_by_len() -> &'static Vec<&'static str> {
@@ -110,67 +112,258 @@ fn segment_pinyin_prefix(input: &str) -> (Vec<String>, String) {
 
 static FLYPY_INITIALS: &[(&str, char)] = &[("zh", 'v'), ("ch", 'i'), ("sh", 'u')];
 static FLYPY_FINALS: &[(&str, char)] = &[
-    ("a", 'a'), ("o", 'o'), ("e", 'e'), ("i", 'i'), ("u", 'u'), ("v", 'v'), ("ai", 'd'),
-    ("ei", 'w'), ("ui", 'v'), ("ao", 'c'), ("ou", 'z'), ("iu", 'q'), ("ie", 'p'), ("ue", 't'),
-    ("ve", 't'), ("an", 'j'), ("en", 'f'), ("in", 'b'), ("un", 'y'), ("ang", 'h'), ("eng", 'g'),
-    ("ing", 'k'), ("ong", 's'), ("ia", 'x'), ("ua", 'x'), ("uo", 'o'), ("iao", 'n'), ("ian", 'm'),
-    ("uan", 'r'), ("iang", 'l'), ("uang", 'l'), ("iong", 's'), ("uai", 'k'),
+    ("a", 'a'),
+    ("o", 'o'),
+    ("e", 'e'),
+    ("i", 'i'),
+    ("u", 'u'),
+    ("v", 'v'),
+    ("ai", 'd'),
+    ("ei", 'w'),
+    ("ui", 'v'),
+    ("ao", 'c'),
+    ("ou", 'z'),
+    ("iu", 'q'),
+    ("ie", 'p'),
+    ("ue", 't'),
+    ("ve", 't'),
+    ("an", 'j'),
+    ("en", 'f'),
+    ("in", 'b'),
+    ("un", 'y'),
+    ("ang", 'h'),
+    ("eng", 'g'),
+    ("ing", 'k'),
+    ("ong", 's'),
+    ("ia", 'x'),
+    ("ua", 'x'),
+    ("uo", 'o'),
+    ("iao", 'n'),
+    ("ian", 'm'),
+    ("uan", 'r'),
+    ("iang", 'l'),
+    ("uang", 'l'),
+    ("iong", 's'),
+    ("uai", 'k'),
 ];
 static FLYPY_ZERO: &[(&str, &str)] = &[
-    ("a", "aa"), ("o", "oo"), ("e", "ee"), ("ai", "ai"), ("ei", "ei"), ("ao", "ao"),
-    ("ou", "ou"), ("an", "an"), ("en", "en"), ("ang", "ah"), ("eng", "eg"), ("er", "er"),
+    ("a", "aa"),
+    ("o", "oo"),
+    ("e", "ee"),
+    ("ai", "ai"),
+    ("ei", "ei"),
+    ("ao", "ao"),
+    ("ou", "ou"),
+    ("an", "an"),
+    ("en", "en"),
+    ("ang", "ah"),
+    ("eng", "eg"),
+    ("er", "er"),
 ];
 
 static ZIRANMA_INITIALS: &[(&str, char)] = &[("zh", 'v'), ("ch", 'i'), ("sh", 'u')];
 static ZIRANMA_FINALS: &[(&str, char)] = &[
-    ("a", 'a'), ("o", 'o'), ("e", 'e'), ("i", 'i'), ("u", 'u'), ("v", 'v'), ("ai", 'l'),
-    ("ei", 'z'), ("ui", 'v'), ("ao", 'k'), ("ou", 'b'), ("iu", 'q'), ("ie", 'x'), ("ue", 't'),
-    ("ve", 't'), ("an", 'j'), ("en", 'f'), ("in", 'n'), ("un", 'p'), ("ang", 'h'), ("eng", 'g'),
-    ("ing", 'y'), ("ong", 's'), ("ia", 'w'), ("ua", 'w'), ("uo", 'o'), ("iao", 'c'), ("ian", 'm'),
-    ("uan", 'r'), ("iang", 'd'), ("uang", 'd'), ("iong", 's'), ("uai", 'y'),
+    ("a", 'a'),
+    ("o", 'o'),
+    ("e", 'e'),
+    ("i", 'i'),
+    ("u", 'u'),
+    ("v", 'v'),
+    ("ai", 'l'),
+    ("ei", 'z'),
+    ("ui", 'v'),
+    ("ao", 'k'),
+    ("ou", 'b'),
+    ("iu", 'q'),
+    ("ie", 'x'),
+    ("ue", 't'),
+    ("ve", 't'),
+    ("an", 'j'),
+    ("en", 'f'),
+    ("in", 'n'),
+    ("un", 'p'),
+    ("ang", 'h'),
+    ("eng", 'g'),
+    ("ing", 'y'),
+    ("ong", 's'),
+    ("ia", 'w'),
+    ("ua", 'w'),
+    ("uo", 'o'),
+    ("iao", 'c'),
+    ("ian", 'm'),
+    ("uan", 'r'),
+    ("iang", 'd'),
+    ("uang", 'd'),
+    ("iong", 's'),
+    ("uai", 'y'),
 ];
 static ZIRANMA_ZERO: &[(&str, &str)] = &[
-    ("a", "aa"), ("o", "oo"), ("e", "ee"), ("ai", "ai"), ("ei", "ei"), ("ao", "ao"),
-    ("ou", "ou"), ("an", "an"), ("en", "en"), ("ang", "ah"), ("eng", "eg"), ("er", "er"),
+    ("a", "aa"),
+    ("o", "oo"),
+    ("e", "ee"),
+    ("ai", "ai"),
+    ("ei", "ei"),
+    ("ao", "ao"),
+    ("ou", "ou"),
+    ("an", "an"),
+    ("en", "en"),
+    ("ang", "ah"),
+    ("eng", "eg"),
+    ("er", "er"),
 ];
 
 static ABC_INITIALS: &[(&str, char)] = &[("zh", 'a'), ("ch", 'e'), ("sh", 'v')];
 static ABC_FINALS: &[(&str, char)] = &[
-    ("a", 'a'), ("o", 'o'), ("e", 'e'), ("i", 'i'), ("u", 'u'), ("v", 'v'), ("ai", 'l'),
-    ("ei", 'q'), ("ui", 'm'), ("ao", 'k'), ("ou", 'b'), ("iu", 'r'), ("ie", 'x'), ("ue", 'm'),
-    ("ve", 'm'), ("an", 'j'), ("en", 'f'), ("in", 'c'), ("un", 'n'), ("ang", 'h'), ("eng", 'g'),
-    ("ing", 'y'), ("ong", 's'), ("ia", 'd'), ("ua", 'd'), ("uo", 'o'), ("iao", 'z'), ("ian", 'w'),
-    ("uan", 'p'), ("iang", 't'), ("uang", 't'), ("iong", 's'), ("uai", 'c'),
+    ("a", 'a'),
+    ("o", 'o'),
+    ("e", 'e'),
+    ("i", 'i'),
+    ("u", 'u'),
+    ("v", 'v'),
+    ("ai", 'l'),
+    ("ei", 'q'),
+    ("ui", 'm'),
+    ("ao", 'k'),
+    ("ou", 'b'),
+    ("iu", 'r'),
+    ("ie", 'x'),
+    ("ue", 'm'),
+    ("ve", 'm'),
+    ("an", 'j'),
+    ("en", 'f'),
+    ("in", 'c'),
+    ("un", 'n'),
+    ("ang", 'h'),
+    ("eng", 'g'),
+    ("ing", 'y'),
+    ("ong", 's'),
+    ("ia", 'd'),
+    ("ua", 'd'),
+    ("uo", 'o'),
+    ("iao", 'z'),
+    ("ian", 'w'),
+    ("uan", 'p'),
+    ("iang", 't'),
+    ("uang", 't'),
+    ("iong", 's'),
+    ("uai", 'c'),
 ];
 static ABC_ZERO: &[(&str, &str)] = &[
-    ("a", "oa"), ("o", "oo"), ("e", "oe"), ("ai", "ol"), ("ei", "oq"), ("ao", "ok"),
-    ("ou", "ob"), ("an", "oj"), ("en", "of"), ("ang", "oh"), ("eng", "og"), ("er", "or"),
+    ("a", "oa"),
+    ("o", "oo"),
+    ("e", "oe"),
+    ("ai", "ol"),
+    ("ei", "oq"),
+    ("ao", "ok"),
+    ("ou", "ob"),
+    ("an", "oj"),
+    ("en", "of"),
+    ("ang", "oh"),
+    ("eng", "og"),
+    ("er", "or"),
 ];
 
 static MS_INITIALS: &[(&str, char)] = &[("zh", 'v'), ("ch", 'i'), ("sh", 'u')];
 static MS_FINALS: &[(&str, char)] = &[
-    ("a", 'a'), ("o", 'o'), ("e", 'e'), ("i", 'i'), ("u", 'u'), ("v", 'y'), ("ai", 'l'),
-    ("ei", 'z'), ("ui", 'v'), ("ao", 'k'), ("ou", 'b'), ("iu", 'q'), ("ie", 'x'), ("ue", 't'),
-    ("ve", 't'), ("an", 'j'), ("en", 'f'), ("in", 'n'), ("un", 'p'), ("ang", 'h'), ("eng", 'g'),
-    ("ing", ';'), ("ong", 's'), ("ia", 'w'), ("ua", 'w'), ("uo", 'o'), ("iao", 'c'), ("ian", 'm'),
-    ("uan", 'r'), ("iang", 'd'), ("uang", 'd'), ("iong", 's'), ("uai", 'y'),
+    ("a", 'a'),
+    ("o", 'o'),
+    ("e", 'e'),
+    ("i", 'i'),
+    ("u", 'u'),
+    ("v", 'y'),
+    ("ai", 'l'),
+    ("ei", 'z'),
+    ("ui", 'v'),
+    ("ao", 'k'),
+    ("ou", 'b'),
+    ("iu", 'q'),
+    ("ie", 'x'),
+    ("ue", 't'),
+    ("ve", 't'),
+    ("an", 'j'),
+    ("en", 'f'),
+    ("in", 'n'),
+    ("un", 'p'),
+    ("ang", 'h'),
+    ("eng", 'g'),
+    ("ing", ';'),
+    ("ong", 's'),
+    ("ia", 'w'),
+    ("ua", 'w'),
+    ("uo", 'o'),
+    ("iao", 'c'),
+    ("ian", 'm'),
+    ("uan", 'r'),
+    ("iang", 'd'),
+    ("uang", 'd'),
+    ("iong", 's'),
+    ("uai", 'y'),
 ];
 static MS_ZERO: &[(&str, &str)] = &[
-    ("a", "oa"), ("o", "oo"), ("e", "oe"), ("ai", "ol"), ("ei", "oz"), ("ao", "ok"),
-    ("ou", "ob"), ("an", "oj"), ("en", "of"), ("ang", "oh"), ("eng", "og"), ("er", "or"),
+    ("a", "oa"),
+    ("o", "oo"),
+    ("e", "oe"),
+    ("ai", "ol"),
+    ("ei", "oz"),
+    ("ao", "ok"),
+    ("ou", "ob"),
+    ("an", "oj"),
+    ("en", "of"),
+    ("ang", "oh"),
+    ("eng", "og"),
+    ("er", "or"),
 ];
 
 static ZIGUANG_INITIALS: &[(&str, char)] = &[("zh", 'u'), ("ch", 'a'), ("sh", 'i')];
 static ZIGUANG_FINALS: &[(&str, char)] = &[
-    ("a", 'a'), ("o", 'o'), ("e", 'e'), ("i", 'i'), ("u", 'u'), ("v", 'v'), ("ai", 'p'),
-    ("ei", 'k'), ("ui", 'n'), ("ao", 'q'), ("ou", 'z'), ("iu", 'j'), ("ie", 'd'), ("ue", 'n'),
-    ("ve", 'n'), ("an", 'r'), ("en", 'w'), ("in", 'y'), ("un", 'm'), ("ang", 's'), ("eng", 't'),
-    ("ing", ';'), ("ong", 'h'), ("ia", 'x'), ("ua", 'x'), ("uo", 'o'), ("iao", 'b'), ("ian", 'f'),
-    ("uan", 'l'), ("iang", 'g'), ("uang", 'g'), ("iong", 'h'), ("uai", 'y'), ("er", 'j'),
+    ("a", 'a'),
+    ("o", 'o'),
+    ("e", 'e'),
+    ("i", 'i'),
+    ("u", 'u'),
+    ("v", 'v'),
+    ("ai", 'p'),
+    ("ei", 'k'),
+    ("ui", 'n'),
+    ("ao", 'q'),
+    ("ou", 'z'),
+    ("iu", 'j'),
+    ("ie", 'd'),
+    ("ue", 'n'),
+    ("ve", 'n'),
+    ("an", 'r'),
+    ("en", 'w'),
+    ("in", 'y'),
+    ("un", 'm'),
+    ("ang", 's'),
+    ("eng", 't'),
+    ("ing", ';'),
+    ("ong", 'h'),
+    ("ia", 'x'),
+    ("ua", 'x'),
+    ("uo", 'o'),
+    ("iao", 'b'),
+    ("ian", 'f'),
+    ("uan", 'l'),
+    ("iang", 'g'),
+    ("uang", 'g'),
+    ("iong", 'h'),
+    ("uai", 'y'),
+    ("er", 'j'),
 ];
 static ZIGUANG_ZERO: &[(&str, &str)] = &[
-    ("a", "oa"), ("o", "oo"), ("e", "oe"), ("ai", "op"), ("ei", "ok"), ("ao", "oq"),
-    ("ou", "oz"), ("an", "or"), ("en", "ow"), ("ang", "os"), ("eng", "ot"), ("er", "oj"),
+    ("a", "oa"),
+    ("o", "oo"),
+    ("e", "oe"),
+    ("ai", "op"),
+    ("ei", "ok"),
+    ("ao", "oq"),
+    ("ou", "oz"),
+    ("an", "or"),
+    ("en", "ow"),
+    ("ang", "os"),
+    ("eng", "ot"),
+    ("er", "oj"),
 ];
 
 #[derive(Debug)]
@@ -208,7 +401,10 @@ impl Scheme {
         };
         for syl in SYLLABLES {
             if let Some(code) = scheme.code(syl) {
-                scheme.decode.entry(code).or_insert_with(|| (*syl).to_string());
+                scheme
+                    .decode
+                    .entry(code)
+                    .or_insert_with(|| (*syl).to_string());
             }
         }
         scheme
@@ -218,19 +414,27 @@ impl Scheme {
         if let Some((_, zero)) = self.zero.iter().find(|(s, _)| *s == syl) {
             return Some((*zero).to_string());
         }
-        let (initial, rest) = if let Some(sp) = ["zh", "ch", "sh"].iter().find(|sp| syl.starts_with(**sp)) {
-            (*sp, &syl[sp.len()..])
-        } else {
-            let first = syl.chars().next()?;
-            if !is_plain_initial(first) {
-                return None;
-            }
-            let len = first.len_utf8();
-            (&syl[..len], &syl[len..])
-        };
-        let final_key = self.finals.iter().find(|(f, _)| *f == rest).map(|(_, c)| *c)?;
+        let (initial, rest) =
+            if let Some(sp) = ["zh", "ch", "sh"].iter().find(|sp| syl.starts_with(**sp)) {
+                (*sp, &syl[sp.len()..])
+            } else {
+                let first = syl.chars().next()?;
+                if !is_plain_initial(first) {
+                    return None;
+                }
+                let len = first.len_utf8();
+                (&syl[..len], &syl[len..])
+            };
+        let final_key = self
+            .finals
+            .iter()
+            .find(|(f, _)| *f == rest)
+            .map(|(_, c)| *c)?;
         let first_key = if initial.len() == 2 {
-            self.initials.iter().find(|(i, _)| *i == initial).map(|(_, c)| *c)?
+            self.initials
+                .iter()
+                .find(|(i, _)| *i == initial)
+                .map(|(_, c)| *c)?
         } else {
             initial.chars().next()?
         };
@@ -242,11 +446,41 @@ fn schemes() -> &'static Vec<Scheme> {
     static SCHEMES: OnceLock<Vec<Scheme>> = OnceLock::new();
     SCHEMES.get_or_init(|| {
         vec![
-            Scheme::new("double_pinyin_flypy", "小鹤双拼", FLYPY_INITIALS, FLYPY_FINALS, FLYPY_ZERO),
-            Scheme::new("double_pinyin_ziranma", "自然码", ZIRANMA_INITIALS, ZIRANMA_FINALS, ZIRANMA_ZERO),
-            Scheme::new("double_pinyin_microsoft", "微软双拼", MS_INITIALS, MS_FINALS, MS_ZERO),
-            Scheme::new("double_pinyin_ziguang", "紫光双拼", ZIGUANG_INITIALS, ZIGUANG_FINALS, ZIGUANG_ZERO),
-            Scheme::new("double_pinyin_abc", "智能ABC双拼", ABC_INITIALS, ABC_FINALS, ABC_ZERO),
+            Scheme::new(
+                "double_pinyin_flypy",
+                "小鹤双拼",
+                FLYPY_INITIALS,
+                FLYPY_FINALS,
+                FLYPY_ZERO,
+            ),
+            Scheme::new(
+                "double_pinyin_ziranma",
+                "自然码",
+                ZIRANMA_INITIALS,
+                ZIRANMA_FINALS,
+                ZIRANMA_ZERO,
+            ),
+            Scheme::new(
+                "double_pinyin_microsoft",
+                "微软双拼",
+                MS_INITIALS,
+                MS_FINALS,
+                MS_ZERO,
+            ),
+            Scheme::new(
+                "double_pinyin_ziguang",
+                "紫光双拼",
+                ZIGUANG_INITIALS,
+                ZIGUANG_FINALS,
+                ZIGUANG_ZERO,
+            ),
+            Scheme::new(
+                "double_pinyin_abc",
+                "智能ABC双拼",
+                ABC_INITIALS,
+                ABC_FINALS,
+                ABC_ZERO,
+            ),
         ]
     })
 }
@@ -257,35 +491,77 @@ fn find_scheme(id: &str) -> Option<&'static Scheme> {
 
 fn double_schema(id: &str) -> Option<(SchemaKind, String, Option<&'static Scheme>)> {
     let scheme = find_scheme(id)?;
-    Some((SchemaKind::DoublePinyin, scheme.name.to_string(), Some(scheme)))
+    Some((
+        SchemaKind::DoublePinyin,
+        scheme.name.to_string(),
+        Some(scheme),
+    ))
 }
 
 fn resolve_schema(schema_id: &str) -> Option<(SchemaKind, String, Option<&'static Scheme>)> {
-    match schema_id {
-        "rime_ice" | "luna_pinyin" => Some((SchemaKind::FullPinyin, "朙月拼音".to_string(), None)),
+    match cyime_protocol::canonical_schema(schema_id)? {
+        "rime_ice" => Some((SchemaKind::FullPinyin, "朙月拼音".to_string(), None)),
+        "double_pinyin" => double_schema("double_pinyin_ziranma"),
+        "double_pinyin_ms" => double_schema("double_pinyin_microsoft"),
         "double_pinyin_flypy" => double_schema("double_pinyin_flypy"),
-        "double_pinyin" | "double_pinyin_ziranma" | "double_pinyin_natural" => {
-            double_schema("double_pinyin_ziranma")
-        }
-        "double_pinyin_ms" | "double_pinyin_mspy" | "double_pinyin_microsoft" => {
-            double_schema("double_pinyin_microsoft")
-        }
         "double_pinyin_ziguang" => double_schema("double_pinyin_ziguang"),
-        "double_pinyin_abc" | "double_pinyin_znabc" => double_schema("double_pinyin_abc"),
-        "wubi86" | "wubi" => Some((SchemaKind::Wubi, "五笔86".to_string(), None)),
+        "double_pinyin_abc" => double_schema("double_pinyin_abc"),
+        "wubi86" => Some((SchemaKind::Wubi, "五笔86".to_string(), None)),
         _ => None,
     }
 }
 
 pub fn builtin_schemas() -> Vec<SchemaInfo> {
     let entries: &[(&str, &str, SchemaKind, Option<&str>, &str)] = &[
-        ("rime_ice", "朙月拼音", SchemaKind::FullPinyin, None, "全拼 · 内置 rime_ice 词库与整句候选"),
-        ("double_pinyin_flypy", "小鹤双拼", SchemaKind::DoublePinyin, Some("flypy"), "双拼 · 小鹤键位，转全拼查词"),
-        ("double_pinyin", "自然码", SchemaKind::DoublePinyin, Some("ziranma"), "双拼 · 自然码键位，转全拼查词"),
-        ("double_pinyin_ms", "微软双拼", SchemaKind::DoublePinyin, Some("microsoft"), "双拼 · 微软键位（ing 在分号键）"),
-        ("double_pinyin_ziguang", "紫光双拼", SchemaKind::DoublePinyin, Some("ziguang"), "双拼 · 紫光键位（ing 在分号键）"),
-        ("double_pinyin_abc", "智能ABC双拼", SchemaKind::DoublePinyin, Some("abc"), "双拼 · 智能ABC键位"),
-        ("wubi86", "五笔86", SchemaKind::Wubi, None, "形码 · 五笔86 基础词库"),
+        (
+            "rime_ice",
+            "朙月拼音",
+            SchemaKind::FullPinyin,
+            None,
+            "全拼 · 内置 rime_ice 词库与整句候选",
+        ),
+        (
+            "double_pinyin_flypy",
+            "小鹤双拼",
+            SchemaKind::DoublePinyin,
+            Some("flypy"),
+            "双拼 · 小鹤键位，转全拼查词",
+        ),
+        (
+            "double_pinyin",
+            "自然码",
+            SchemaKind::DoublePinyin,
+            Some("ziranma"),
+            "双拼 · 自然码键位，转全拼查词",
+        ),
+        (
+            "double_pinyin_ms",
+            "微软双拼",
+            SchemaKind::DoublePinyin,
+            Some("microsoft"),
+            "双拼 · 微软键位（ing 在分号键）",
+        ),
+        (
+            "double_pinyin_ziguang",
+            "紫光双拼",
+            SchemaKind::DoublePinyin,
+            Some("ziguang"),
+            "双拼 · 紫光键位（ing 在分号键）",
+        ),
+        (
+            "double_pinyin_abc",
+            "智能ABC双拼",
+            SchemaKind::DoublePinyin,
+            Some("abc"),
+            "双拼 · 智能ABC键位",
+        ),
+        (
+            "wubi86",
+            "五笔86",
+            SchemaKind::Wubi,
+            None,
+            "形码 · 五笔86 基础词库",
+        ),
     ];
     entries
         .iter()
@@ -399,7 +675,9 @@ fn tone_mark_syllable(text: &str, tone: Option<u8>) -> String {
     } else if let Some(i) = chars.windows(2).position(|w| w[0] == 'o' && w[1] == 'u') {
         Some(i)
     } else {
-        chars.iter().rposition(|c| matches!(c, 'i' | 'o' | 'u' | 'v' | 'ü'))
+        chars
+            .iter()
+            .rposition(|c| matches!(c, 'i' | 'o' | 'u' | 'v' | 'ü'))
     };
     let mut out = String::with_capacity(text.len() + 2);
     for (i, ch) in chars.iter().enumerate() {
@@ -442,9 +720,15 @@ fn parse_full_tone_input(input: &str) -> Option<ToneInput> {
                 let mut parts = segment_pinyin(&buffer)?;
                 let last = parts.pop()?;
                 for p in parts {
-                    syllables.push(TypedSyllable { text: p, tone: None });
+                    syllables.push(TypedSyllable {
+                        text: p,
+                        tone: None,
+                    });
                 }
-                syllables.push(TypedSyllable { text: last, tone: Some(t) });
+                syllables.push(TypedSyllable {
+                    text: last,
+                    tone: Some(t),
+                });
                 buffer.clear();
             } else if let Some(last) = syllables.last_mut() {
                 last.tone = Some(t);
@@ -461,7 +745,10 @@ fn parse_full_tone_input(input: &str) -> Option<ToneInput> {
     if !buffer.is_empty() {
         let (mut complete, rem) = segment_pinyin_prefix(&buffer);
         for p in complete.drain(..) {
-            syllables.push(TypedSyllable { text: p, tone: None });
+            syllables.push(TypedSyllable {
+                text: p,
+                tone: None,
+            });
         }
         if !rem.is_empty() {
             partial = Some(rem);
@@ -517,9 +804,15 @@ fn parse_double_tone_input(scheme: &Scheme, input: &str) -> Option<ToneInput> {
                 }
                 let last = decoded.pop()?;
                 for p in decoded {
-                    syllables.push(TypedSyllable { text: p, tone: None });
+                    syllables.push(TypedSyllable {
+                        text: p,
+                        tone: None,
+                    });
                 }
-                syllables.push(TypedSyllable { text: last, tone: Some(t) });
+                syllables.push(TypedSyllable {
+                    text: last,
+                    tone: Some(t),
+                });
                 buffer.clear();
             } else if let Some(last) = syllables.last_mut() {
                 last.tone = Some(t);
@@ -536,7 +829,10 @@ fn parse_double_tone_input(scheme: &Scheme, input: &str) -> Option<ToneInput> {
     for i in 0..pairs {
         let key: String = [buffer[i * 2], buffer[i * 2 + 1]].iter().collect();
         let syl = scheme.decode.get(&key)?;
-        syllables.push(TypedSyllable { text: syl.clone(), tone: None });
+        syllables.push(TypedSyllable {
+            text: syl.clone(),
+            tone: None,
+        });
     }
     let partial = if buffer.len() % 2 == 1 {
         Some(decode_partial_double(scheme, buffer[buffer.len() - 1]))
@@ -885,9 +1181,8 @@ impl PinyinDict {
             for end in (pos + 1)..=end_max {
                 let bucket = &mut dp[end];
                 if bucket.len() > BEAM * 4 {
-                    bucket.sort_by(|a, b| {
-                        b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal)
-                    });
+                    bucket
+                        .sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
                     bucket.truncate(BEAM);
                 }
             }
@@ -985,9 +1280,8 @@ impl PinyinDict {
             for end in (pos + 1)..=end_max {
                 let bucket = &mut dp[end];
                 if bucket.len() > BEAM * 4 {
-                    bucket.sort_by(|a, b| {
-                        b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal)
-                    });
+                    bucket
+                        .sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
                     bucket.truncate(BEAM);
                 }
             }
@@ -1064,7 +1358,9 @@ impl WubiDict {
         if query.is_empty() {
             return Vec::new();
         }
-        let start = self.sorted.partition_point(|(code, _)| code.as_str() < query);
+        let start = self
+            .sorted
+            .partition_point(|(code, _)| code.as_str() < query);
         let mut hits = Vec::new();
         for (code, idx) in &self.sorted[start..] {
             if !code.starts_with(query) {
@@ -1110,6 +1406,8 @@ struct UserDict {
     forgotten: BTreeSet<String>,
     #[serde(default)]
     pinned: BTreeMap<String, i64>,
+    #[serde(flatten)]
+    extra: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Clone, Debug)]
@@ -1134,8 +1432,7 @@ pub struct BuiltinBackend {
     user: UserDict,
     user_dict_path: Option<PathBuf>,
     last_forget: Option<ForgetRecord>,
-    user_dict_dirty: bool,
-    last_user_save: Option<Instant>,
+    user_version: Option<(u64, i64, i64)>,
 }
 
 impl BuiltinBackend {
@@ -1153,21 +1450,17 @@ impl BuiltinBackend {
             user: UserDict::default(),
             user_dict_path: None,
             last_forget: None,
-            user_dict_dirty: false,
-            last_user_save: None,
+            user_version: None,
         }
     }
 
     /// Point the backend at a JSON user dictionary; an existing file is loaded, and later
     /// learning/forget changes are saved back to it.
     pub fn set_user_dict_path(&mut self, path: impl Into<PathBuf>) {
-        let path = path.into();
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            if let Ok(mut loaded) = serde_json::from_str::<UserDict>(&text) {
-                std::mem::swap(&mut self.user, &mut loaded);
-            }
-        }
-        self.user_dict_path = Some(path);
+        self.user_dict_path = Some(path.into());
+        self.user = UserDict::default();
+        self.user_version = None;
+        self.last_forget = None;
         self.rebuild();
     }
 
@@ -1176,51 +1469,80 @@ impl BuiltinBackend {
         self
     }
 
-    pub fn save_user_dict(&self) -> Result<(), String> {
+    fn sync_user_dict(&mut self) -> Result<(), String> {
         let Some(path) = &self.user_dict_path else {
             return Ok(());
         };
-        let json = serde_json::to_string_pretty(&self.user).map_err(|e| e.to_string())?;
-        atomic_write(path, json.as_bytes(), 0o600).map_err(|e| e.to_string())
-    }
-
-    fn persist_user_dict(&mut self) {
-        if self.save_user_dict().is_ok() {
-            self.user_dict_dirty = false;
-            self.last_user_save = Some(Instant::now());
+        let metadata = match std::fs::symlink_metadata(path) {
+            Ok(m) if m.is_file() => m,
+            Ok(_) => return Err("用户词库不是普通文件".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.user = UserDict::default();
+                self.user_version = None;
+                return Ok(());
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+        let version = (metadata.ino(), metadata.ctime(), metadata.ctime_nsec());
+        if self.user_version != Some(version) {
+            let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+            self.user = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            self.user_version = Some(version);
         }
+        Ok(())
     }
 
-    fn mark_user_dict_dirty(&mut self) {
-        self.user_dict_dirty = true;
-        let due = self
-            .last_user_save
-            .map(|at| at.elapsed() >= Duration::from_secs(2))
-            .unwrap_or(true);
-        if due {
-            self.persist_user_dict();
-        }
+    // Serialize writers across contexts and processes. Always merge into the latest
+    // on-disk generation. Never flush a stale whole dictionary from Drop.
+    fn update_user_dict<T>(
+        &mut self,
+        update: impl FnOnce(&mut UserDict) -> T,
+    ) -> Result<T, String> {
+        let path = self.user_dict_path.clone().ok_or("未设置用户词库路径")?;
+        let _lock = cyime_protocol::lock_user_dict(&path).map_err(|e| e.to_string())?;
+        self.sync_user_dict()?;
+        let mut next = self.user.clone();
+        let result = update(&mut next);
+        let json = serde_json::to_vec_pretty(&next).map_err(|e| e.to_string())?;
+        atomic_write(&path, &json, 0o600).map_err(|e| e.to_string())?;
+        self.user = next;
+        self.user_version = None;
+        Ok(result)
     }
 
-    pub fn pin_word(&mut self, word: &str) {
-        let next = self
-            .user
-            .pinned
-            .values()
-            .copied()
-            .max()
-            .unwrap_or(0)
-            .saturating_add(1);
-        self.user.pinned.insert(word.to_string(), next);
-        self.user.forgotten.remove(word);
+    pub fn save_user_dict(&mut self) -> Result<(), String> {
+        self.update_user_dict(|_| ())
+    }
+
+    pub fn pin_word(&mut self, word: &str) -> Result<(), String> {
+        self.update_user_dict(|user| {
+            let next = user
+                .pinned
+                .values()
+                .copied()
+                .max()
+                .unwrap_or(0)
+                .saturating_add(1);
+            user.pinned.insert(word.to_string(), next);
+            user.forgotten.remove(word);
+        })?;
         self.rebuild();
-        self.persist_user_dict();
+        Ok(())
     }
 
-    pub fn unpin_word(&mut self, word: &str) {
-        if self.user.pinned.remove(word).is_some() {
-            self.rebuild();
-            self.persist_user_dict();
+    pub fn unpin_word(&mut self, word: &str) -> Result<(), String> {
+        self.update_user_dict(|user| {
+            user.pinned.remove(word);
+        })?;
+        self.rebuild();
+        Ok(())
+    }
+
+    fn display_word(&self, word: &str) -> String {
+        if self.options.simplified_chinese {
+            word.to_owned()
+        } else {
+            crate::traditional::convert(word)
         }
     }
 
@@ -1228,7 +1550,8 @@ impl BuiltinBackend {
         match self.schema_kind {
             SchemaKind::FullPinyin => c.is_ascii_lowercase(),
             SchemaKind::DoublePinyin => {
-                c.is_ascii_lowercase() || (self.scheme.map(|s| s.uses_semicolon).unwrap_or(false) && c == ';')
+                c.is_ascii_lowercase()
+                    || (self.scheme.map(|s| s.uses_semicolon).unwrap_or(false) && c == ';')
             }
             SchemaKind::Wubi => c.is_ascii_lowercase(),
             _ => false,
@@ -1260,8 +1583,10 @@ impl BuiltinBackend {
     }
 
     fn input_tone_internal(&mut self, tone: u8) -> BackendReply {
-        if !matches!(self.schema_kind, SchemaKind::FullPinyin | SchemaKind::DoublePinyin)
-            || self.input.is_empty()
+        if !matches!(
+            self.schema_kind,
+            SchemaKind::FullPinyin | SchemaKind::DoublePinyin
+        ) || self.input.is_empty()
         {
             return BackendReply::default();
         }
@@ -1302,13 +1627,22 @@ impl BuiltinBackend {
         }
     }
 
-    fn learn(&mut self, word: &str) {
+    fn learn(&mut self, word: &str) -> Result<(), String> {
         if word.is_empty() {
-            return;
+            return Ok(());
         }
-        *self.user.learned.entry(word.to_string()).or_insert(0) += 1;
-        self.user.forgotten.remove(word);
-        self.mark_user_dict_dirty();
+        let increment = |user: &mut UserDict| {
+            if !user.forgotten.contains(word) {
+                let count = user.learned.entry(word.to_string()).or_default();
+                *count = count.saturating_add(1);
+            }
+        };
+        if self.user_dict_path.is_none() {
+            increment(&mut self.user);
+            Ok(())
+        } else {
+            self.update_user_dict(increment)
+        }
     }
 
     fn rank_key(
@@ -1342,13 +1676,7 @@ impl BuiltinBackend {
             .drain(..)
             .enumerate()
             .map(|(i, s)| {
-                let key = self.rank_key(
-                    &s.cand.text,
-                    s.weight,
-                    s.tier,
-                    s.level,
-                    s.order.max(i),
-                );
+                let key = self.rank_key(&s.cand.text, s.weight, s.tier, s.level, s.order.max(i));
                 (key, s.cand, s.consume)
             })
             .collect();
@@ -1381,7 +1709,11 @@ impl BuiltinBackend {
                 .map(|s| s.text.chars().count() + usize::from(s.tone.is_some()))
                 .sum(),
             SchemaKind::DoublePinyin => {
-                count * 2 + parsed.syllables[..count].iter().filter(|s| s.tone.is_some()).count()
+                count * 2
+                    + parsed.syllables[..count]
+                        .iter()
+                        .filter(|s| s.tone.is_some())
+                        .count()
             }
             _ => self.input.chars().count(),
         }
@@ -1560,7 +1892,8 @@ impl BuiltinBackend {
                                 continue;
                             }
                         }
-                        if self.user.forgotten.contains(e.word) || !seen.insert(e.word.to_string()) {
+                        if self.user.forgotten.contains(e.word) || !seen.insert(e.word.to_string())
+                        {
                             continue;
                         }
                         scored.push(Scored {
@@ -1583,9 +1916,7 @@ impl BuiltinBackend {
                 }
             }
         }
-        let complete_parse = parsed
-            .as_ref()
-            .is_some_and(|p| p.partial.is_none());
+        let complete_parse = parsed.as_ref().is_some_and(|p| p.partial.is_none());
         let partial_double = self.schema_kind == SchemaKind::DoublePinyin
             && parsed.as_ref().is_some_and(|p| p.partial.is_some());
         if (!complete_parse || scored.is_empty()) && scored.len() < 80 {
@@ -1696,6 +2027,7 @@ impl BuiltinBackend {
     }
 
     fn rebuild(&mut self) {
+        let _ = self.sync_user_dict();
         self.english_suggestions = false;
         self.candidate_consumption.clear();
         let mut next = match self.schema_kind {
@@ -1725,14 +2057,6 @@ struct Scored {
     level: usize,
     consume: usize,
     order: usize,
-}
-
-impl Drop for BuiltinBackend {
-    fn drop(&mut self) {
-        if self.user_dict_dirty {
-            self.persist_user_dict();
-        }
-    }
 }
 
 impl Backend for BuiltinBackend {
@@ -1807,7 +2131,11 @@ impl Backend for BuiltinBackend {
                     && !self.candidates.is_empty()
                 {
                     let text = self.candidates[0].effective_commit().to_string();
-                    self.learn(&text);
+                    let notify = self
+                        .learn(&text)
+                        .err()
+                        .map(|e| format!("词库保存失败：{e}"));
+                    let text = self.display_word(&text);
                     self.input.clear();
                     self.input.push(c);
                     self.candidates.clear();
@@ -1815,7 +2143,7 @@ impl Backend for BuiltinBackend {
                     return BackendReply {
                         consumed: true,
                         commit: Some(text),
-                        notify: None,
+                        notify,
                         changed: true,
                     };
                 }
@@ -1846,13 +2174,16 @@ impl Backend for BuiltinBackend {
         let Some(cand) = self.candidates.get(global_index).cloned() else {
             return BackendReply::default();
         };
-        let text = cand.effective_commit().to_string();
+        let text = self.display_word(cand.effective_commit());
         let consume = self
             .candidate_consumption
             .get(global_index)
             .copied()
             .unwrap_or(0);
-        self.learn(&cand.text);
+        let notify = self
+            .learn(&cand.text)
+            .err()
+            .map(|e| format!("词库保存失败：{e}"));
         let total = self.input.chars().count();
         if consume > 0 && consume < total {
             self.input = self.input.chars().skip(consume).collect();
@@ -1866,7 +2197,7 @@ impl Backend for BuiltinBackend {
         BackendReply {
             consumed: true,
             commit: Some(text),
-            notify: None,
+            notify,
             changed: true,
         }
     }
@@ -1876,33 +2207,43 @@ impl Backend for BuiltinBackend {
             return Err(format!("candidate index out of range: {global_index}"));
         };
         let word = cand.text;
-        let learned = self.user.learned.remove(&word);
-        let pinned = self.user.pinned.remove(&word);
-        self.user.forgotten.insert(word.clone());
-        self.last_forget = Some(ForgetRecord {
-            word,
-            learned,
-            pinned,
-        });
+        let record = self.update_user_dict(|user| {
+            let learned = user.learned.remove(&word);
+            let pinned = user.pinned.remove(&word);
+            user.forgotten.insert(word.clone());
+            ForgetRecord {
+                word,
+                learned,
+                pinned,
+            }
+        })?;
+        self.last_forget = Some(record);
         self.rebuild();
-        self.persist_user_dict();
         Ok(())
     }
 
     fn undo_forget(&mut self) -> bool {
-        let Some(rec) = self.last_forget.take() else {
+        let Some(rec) = self.last_forget.clone() else {
             return false;
         };
-        self.user.forgotten.remove(&rec.word);
-        if let Some(count) = rec.learned {
-            self.user.learned.insert(rec.word.clone(), count);
+        let result = self.update_user_dict(|user| {
+            if !user.forgotten.remove(&rec.word) {
+                return false;
+            }
+            if let Some(count) = rec.learned {
+                user.learned.insert(rec.word.clone(), count);
+            }
+            if let Some(pos) = rec.pinned {
+                user.pinned.insert(rec.word, pos);
+            }
+            true
+        });
+        if result.is_err() {
+            return false;
         }
-        if let Some(pos) = rec.pinned {
-            self.user.pinned.insert(rec.word, pos);
-        }
+        self.last_forget = None;
         self.rebuild();
-        self.persist_user_dict();
-        true
+        result.unwrap_or(false)
     }
 
     fn clear(&mut self) {
@@ -1952,7 +2293,14 @@ impl Backend for BuiltinBackend {
     }
 
     fn candidates(&self) -> Vec<Candidate> {
-        self.candidates.clone()
+        let mut candidates = self.candidates.clone();
+        if !self.options.simplified_chinese {
+            for c in &mut candidates {
+                c.text = self.display_word(&c.text);
+                c.correction = c.correction.as_deref().map(|word| self.display_word(word));
+            }
+        }
+        candidates
     }
 
     fn is_composing(&self) -> bool {
@@ -2001,7 +2349,7 @@ impl Backend for BuiltinBackend {
             if self.user.forgotten.contains(e.word) || !seen.insert(e.word) {
                 continue;
             }
-            out.push(e.word.to_string());
+            out.push(self.display_word(e.word));
             if out.len() >= 20 {
                 break;
             }
@@ -2014,11 +2362,10 @@ impl Backend for BuiltinBackend {
             return false;
         };
         if pin {
-            self.pin_word(&cand.text);
+            self.pin_word(&cand.text).is_ok()
         } else {
-            self.unpin_word(&cand.text);
+            self.unpin_word(&cand.text).is_ok()
         }
-        true
     }
 
     fn set_user_dict_path(&mut self, path: PathBuf) {

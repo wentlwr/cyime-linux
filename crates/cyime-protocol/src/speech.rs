@@ -81,8 +81,12 @@ pub enum SpeechRequest {
         pcm_s16le_b64: String,
     },
     /// End of audio; worker finalizes and emits `Final`.
-    Stop { session_id: u64 },
-    Cancel { session_id: u64 },
+    Stop {
+        session_id: u64,
+    },
+    Cancel {
+        session_id: u64,
+    },
     Shutdown,
 }
 
@@ -150,8 +154,14 @@ impl PartialEq for SpeechEvent {
                 },
             ) => a == b && s1 == s2,
             (
-                SpeechEvent::Partial { session_id: a, text: t1 },
-                SpeechEvent::Partial { session_id: b, text: t2 },
+                SpeechEvent::Partial {
+                    session_id: a,
+                    text: t1,
+                },
+                SpeechEvent::Partial {
+                    session_id: b,
+                    text: t2,
+                },
             ) => a == b && t1 == t2,
             (
                 SpeechEvent::Final {
@@ -172,8 +182,14 @@ impl PartialEq for SpeechEvent {
                 },
             ) => a == b && t1 == t2 && m1 == m2 && du1 == du2 && la1 == la2 && e1 == e2,
             (
-                SpeechEvent::Level { session_id: a, rms: x },
-                SpeechEvent::Level { session_id: b, rms: y },
+                SpeechEvent::Level {
+                    session_id: a,
+                    rms: x,
+                },
+                SpeechEvent::Level {
+                    session_id: b,
+                    rms: y,
+                },
             ) => a == b && x.to_bits() == y.to_bits(),
             (
                 SpeechEvent::Error {
@@ -322,7 +338,11 @@ impl SpeechWire {
         read_frame(r)
     }
     pub fn hello(version: &str) -> Hello {
-        Hello::new("cyime-media-speech", version, [SPEECH_ENGINE_ID.to_string()])
+        Hello::new(
+            "cyime-media-speech",
+            version,
+            [SPEECH_ENGINE_ID.to_string()],
+        )
     }
     pub fn welcome() -> Welcome {
         Welcome::accept(crate::CYIME_VERSION, vec![SPEECH_ENGINE_ID.to_string()])

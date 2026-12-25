@@ -28,8 +28,11 @@ Rectangle {
 
     implicitWidth: 720
     implicitHeight: 500
-    width: implicitWidth
-    height: implicitHeight
+    property int availableWidth: Screen.desktopAvailableWidth || 1920
+    property int availableHeight: Screen.desktopAvailableHeight || 1080
+    width: Math.min(implicitWidth, availableWidth)
+    height: Math.min(implicitHeight, availableHeight)
+    clip: true
     radius: theme.radiusPanel
     color: theme.panelBg
     border.width: 1
@@ -99,7 +102,7 @@ Rectangle {
     }
 
     function scrollToTop() {
-        flick.contentY = 0;
+        symbolScroll.contentY = 0;
     }
 
     function pick(value) {
@@ -274,7 +277,7 @@ Rectangle {
             }
 
             Flickable {
-                id: flick
+                id: symbolScroll
                 objectName: "symbolFlick"
                 x: 10
                 y: root.sectionChips.length > 1 ? chipFlow.height + 18 : 8
@@ -287,7 +290,7 @@ Rectangle {
 
                 Column {
                     id: contentColumn
-                    width: flick.width
+                    width: symbolScroll.width
                     spacing: 12
 
                     Repeater {
@@ -327,11 +330,11 @@ Rectangle {
             }
 
             Rectangle {
-                visible: flick.contentHeight > flick.height
-                x: flick.x + flick.width + 2
-                y: flick.y + flick.visibleArea.yPosition * flick.height
+                visible: symbolScroll.contentHeight > symbolScroll.height
+                x: symbolScroll.x + symbolScroll.width + 2
+                y: symbolScroll.y + symbolScroll.visibleArea.yPosition * symbolScroll.height
                 width: 4
-                height: Math.max(28, flick.visibleArea.heightRatio * flick.height)
+                height: Math.max(28, symbolScroll.visibleArea.heightRatio * symbolScroll.height)
                 radius: 2
                 color: root.theme.border
                 opacity: 0.85

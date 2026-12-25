@@ -29,8 +29,6 @@ if(NOT CYIME_CORE_STATICLIB)
   endif()
   foreach(_candidate
       ${_cargo_candidates}
-      "${CMAKE_CURRENT_SOURCE_DIR}/../../target-work/addon/release/libcyime_core.a"
-      "${CMAKE_CURRENT_SOURCE_DIR}/../../target-work/addon/debug/libcyime_core.a"
       "${CMAKE_CURRENT_SOURCE_DIR}/../../target/release/libcyime_core.a"
       "${CMAKE_CURRENT_SOURCE_DIR}/../../target/debug/libcyime_core.a")
     if(EXISTS "${_candidate}")
@@ -47,7 +45,8 @@ if(NOT EXISTS "${CYIME_CORE_STATICLIB}")
 endif()
 message(STATUS "CyIME core staticlib: ${CYIME_CORE_STATICLIB}")
 
-set(CYIME_CORE_LINK_LIBS "${CYIME_CORE_STATICLIB}" dl m pthread)
+find_package(ICU REQUIRED COMPONENTS i18n)
+set(CYIME_CORE_LINK_LIBS "${CYIME_CORE_STATICLIB}" ICU::i18n dl m pthread)
 
 add_library(cyime MODULE
   cyime_addon.cpp
@@ -72,5 +71,5 @@ set_target_properties(cyime PROPERTIES
 
 install(TARGETS cyime
   LIBRARY DESTINATION "${FCITX5_ADDON_DIR}")
-install(FILES cyime.conf
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../../packaging/fcitx5/cyime.conf"
   DESTINATION "${FCITX5_ADDON_CONF_DIR}")

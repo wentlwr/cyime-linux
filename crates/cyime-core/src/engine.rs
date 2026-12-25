@@ -111,6 +111,7 @@ pub struct Engine {
     aux: AuxSession,
     editor: Option<SentenceEditor>,
     rescorer: Option<Box<dyn SentenceRescorer>>,
+    model_paths: Option<XdgPaths>,
     sentence_model_available: bool,
     last_commit: Option<LastCommit>,
     status_messages: Vec<StatusMessage>,
@@ -165,6 +166,7 @@ impl Engine {
             aux: AuxSession::default(),
             editor: None,
             rescorer: None,
+            model_paths: None,
             sentence_model_available: false,
             last_commit: None,
             status_messages: Vec::new(),
@@ -177,11 +179,20 @@ impl Engine {
         Engine::new(config, Box::new(BuiltinBackend::with_builtin_dicts()))
     }
 
+    pub fn with_paths(config: Config, paths: &XdgPaths) -> Self {
+        let mut engine = Self::with_dicts(config);
+        engine.set_user_dict_path(paths.data_dir().join("user_dict.json"));
+        engine.model_paths = Some(paths.clone());
+        engine.refresh_sentence_model();
+        engine
+    }
+
     pub fn with_builtin_dicts(config: Config) -> Self {
         Self::with_dicts(config)
     }
 
     pub fn set_sentence_rescorer(&mut self, r: Option<Box<dyn SentenceRescorer>>) {
+        self.model_paths = None;
         self.rescorer = r;
     }
 
@@ -192,6 +203,20 @@ impl Engine {
     pub fn set_user_dict_path(&mut self, path: impl Into<std::path::PathBuf>) {
         self.backend.set_user_dict_path(path.into());
         self.refresh_candidates(false);
+    }
+
+    fn refresh_sentence_model(&mut self) {
+        let Some(paths) = &self.model_paths else {
+            return;
+        };
+        self.rescorer = if self.config.engine.sentence_rescore
+            && schema_allows_sentence_rescore(&self.schema_id, self.schema_kind)
+        {
+            crate::rescore::installed(paths)
+        } else {
+            None
+        };
+        self.sentence_model_available = self.rescorer.is_some();
     }
 
     fn sentence_rescore_allowed(&self) -> bool {
@@ -332,9 +357,8 @@ impl Engine {
         self.schema_name = self.backend.schema_name();
         self.schema_kind = self.backend.schema_kind();
         self.config.schema = self.schema_id.clone();
-        self.editor = None;
-        self.aux.close();
-        self.clear_composition_state();
+        self.refresh_sentence_model();
+        self.reset_state_internal();
         self.sync_backend_options();
         self.refresh_candidates(true);
         self.revision += 1;
@@ -392,6 +416,7 @@ impl Engine {
     fn reset_state_internal(&mut self) {
         self.clear_composition_state();
         self.editor = None;
+        self.last_commit = None;
     }
 
     fn sync_backend_options(&mut self) {
@@ -521,7 +546,7 @@ impl Engine {
         }
     }
 
-    fn emit_commit(
+    fn emit_untracked_commit(
         &mut self,
         text: String,
         source: CommitSource,
@@ -530,11 +555,9 @@ impl Engine {
         if text.is_empty() {
             return;
         }
+        self.last_commit = None;
         self.stats.commits += 1;
-        effects.push(EngineEffect::Commit {
-            text: text.clone(),
-            source,
-        });
+        effects.push(EngineEffect::Commit { text, source });
     }
 
     fn commit_candidate(&mut self, cand: Candidate, effects: &mut Vec<EngineEffect>) {
@@ -570,7 +593,8 @@ impl Engine {
             candidates: pre_candidates,
         });
         self.stats.candidates_committed += 1;
-        self.emit_commit(text, source, effects);
+        self.stats.commits += 1;
+        effects.push(EngineEffect::Commit { text, source });
     }
 
     fn commit_raw(&mut self, effects: &mut Vec<EngineEffect>) -> bool {
@@ -614,7 +638,11 @@ impl Engine {
             comment: None,
             candidates: pre_candidates,
         });
-        self.emit_commit(text, CommitSource::RawInput, effects);
+        self.stats.commits += 1;
+        effects.push(EngineEffect::Commit {
+            text,
+            source: CommitSource::RawInput,
+        });
         true
     }
 
@@ -670,7 +698,10 @@ impl Engine {
         let Some(engine_index) = cand.engine_index else {
             return;
         };
-        if self.backend.pin_candidate(engine_index.max(0) as usize, pin) {
+        if self
+            .backend
+            .pin_candidate(engine_index.max(0) as usize, pin)
+        {
             self.refresh_candidates(false);
             let eff = self.notify(
                 StatusLevel::Info,
@@ -684,7 +715,11 @@ impl Engine {
         }
     }
 
-    fn select_candidate_at(&mut self, global_index: usize, effects: &mut Vec<EngineEffect>) -> bool {
+    fn select_candidate_at(
+        &mut self,
+        global_index: usize,
+        effects: &mut Vec<EngineEffect>,
+    ) -> bool {
         let Some(cand) = self.candidates.get(global_index).cloned() else {
             return false;
         };
@@ -738,7 +773,8 @@ impl Engine {
         let last = total as i64 - 1;
         let next = (self.highlight as i64 + delta as i64).clamp(0, last);
         self.highlight = next as usize;
-        self.page = (self.highlight / self.page_size.max(1)).min(total.div_ceil(self.page_size.max(1)) - 1);
+        self.page =
+            (self.highlight / self.page_size.max(1)).min(total.div_ceil(self.page_size.max(1)) - 1);
     }
 
     fn toggle_ascii(&mut self) {
@@ -788,11 +824,7 @@ impl Engine {
         }
     }
 
-    fn apply_sentence_edit(
-        &mut self,
-        cmd: SentenceEditCommand,
-        effects: &mut Vec<EngineEffect>,
-    ) {
+    fn apply_sentence_edit(&mut self, cmd: SentenceEditCommand, effects: &mut Vec<EngineEffect>) {
         if self.editor.is_none() {
             return;
         }
@@ -811,7 +843,9 @@ impl Engine {
             self.clear_composition_state();
             self.stats.sentence_edits += 1;
             self.stats.commits += 1;
-            effects.push(EngineEffect::DeleteSurrounding { before, after: 0 });
+            if before > 0 {
+                effects.push(EngineEffect::DeleteSurrounding { before, after: 0 });
+            }
             effects.push(EngineEffect::Commit {
                 text: text.clone(),
                 source: CommitSource::SentenceEdit,
@@ -844,7 +878,11 @@ impl Engine {
         let _ = effects;
     }
 
-    fn apply_config(&mut self, mut config: Config, keep_context: bool) -> Result<Vec<EngineEffect>, String> {
+    fn apply_config(
+        &mut self,
+        mut config: Config,
+        keep_context: bool,
+    ) -> Result<Vec<EngineEffect>, String> {
         config.validate()?;
         config.sanitize();
         let new_schema = config.schema.clone();
@@ -853,10 +891,10 @@ impl Engine {
             self.schema_id = self.backend.schema_id().to_string();
             self.schema_name = self.backend.schema_name();
             self.schema_kind = self.backend.schema_kind();
-            self.editor = None;
-            self.clear_composition_state();
+            self.reset_state_internal();
         }
         self.config = config;
+        self.refresh_sentence_model();
         self.keymap = CompiledKeymap::compile(&self.config.keymap, &self.config.keys);
         self.ascii_mode = self.config.ascii_mode;
         self.full_width = self.config.full_width;
@@ -911,6 +949,7 @@ impl Engine {
                     self.simplified_chinese = !self.simplified_chinese;
                     self.config.simplified_chinese = self.simplified_chinese;
                     self.sync_backend_options();
+                    self.refresh_candidates(false);
                 }
                 ModeToggle::Emoji => {
                     self.emoji_enabled = !self.emoji_enabled;
@@ -947,6 +986,7 @@ impl Engine {
                     self.config.emoji_enabled = v;
                 }
                 self.sync_backend_options();
+                self.refresh_candidates(false);
             }
             UiCommand::ForgetCandidate { index } => {
                 self.forget_at(index, &mut effects);
@@ -974,7 +1014,7 @@ impl Engine {
         effects
     }
 
-    fn handle_key(&mut self, ev: KeyEvent) -> Vec<EngineEffect> {
+    fn handle_key(&mut self, mut ev: KeyEvent) -> Vec<EngineEffect> {
         if ev.release {
             return Vec::new();
         }
@@ -987,14 +1027,20 @@ impl Engine {
                 // arrows, shortcuts), so they must not be swallowed here.
                 return vec![EngineEffect::ForwardKey(ev)];
             }
-            let repeat_backspace = ev.code == KeyCode::Named(NamedKey::BackSpace)
-                && !has_command_modifier(ev.mods);
+            let repeat_backspace =
+                ev.code == KeyCode::Named(NamedKey::BackSpace) && !has_command_modifier(ev.mods);
             if !repeat_backspace {
                 return Vec::new();
             }
         }
         self.stats.keys_routed += 1;
         let mut effects: Vec<EngineEffect> = Vec::new();
+        // Preserve the actual keysym in URLs. Only code entry is case-insensitive.
+        if self.literal_input.is_none() && !has_command_modifier(ev.mods) {
+            if let KeyCode::Char(c) = &mut ev.code {
+                c.make_ascii_lowercase();
+            }
+        }
         let char_opt = event_char(&ev);
 
         if self.editor.is_some() {
@@ -1037,8 +1083,9 @@ impl Engine {
         }
 
         if let Some(ch) = caps_lock_letter(&ev) {
-            if self.literal_input.is_some() {
-                let _ = self.commit_raw(&mut effects);
+            if let Some(literal) = self.literal_input.as_mut() {
+                literal.push(ch);
+                return effects;
             } else if self.backend.is_composing() {
                 if !self.candidates.is_empty() {
                     let idx = self.highlight.min(self.candidates.len() - 1);
@@ -1047,7 +1094,7 @@ impl Engine {
                     self.clear_composition_state();
                 }
             }
-            self.emit_commit(ch.to_string(), CommitSource::Engine, &mut effects);
+            self.emit_untracked_commit(ch.to_string(), CommitSource::Engine, &mut effects);
             return effects;
         }
 
@@ -1164,7 +1211,10 @@ impl Engine {
                 return effects;
             }
             if !cmd_mod
-                && matches!(self.schema_kind, SchemaKind::FullPinyin | SchemaKind::DoublePinyin)
+                && matches!(
+                    self.schema_kind,
+                    SchemaKind::FullPinyin | SchemaKind::DoublePinyin
+                )
             {
                 let tone = match ev.code {
                     KeyCode::Char('7') => Some(1),
@@ -1183,7 +1233,9 @@ impl Engine {
                 }
             }
             if self.config.candidate.digits_select {
-                if let Some(local) = crate::keymap::binding_index(&self.keymap.select_candidate, &ev) {
+                if let Some(local) =
+                    crate::keymap::binding_index(&self.keymap.select_candidate, &ev)
+                {
                     if local < self.page_size {
                         let global = self.page * self.page_size + local;
                         self.select_candidate_at(global, &mut effects);
@@ -1283,10 +1335,11 @@ impl Engine {
         if let Some(ch) = char_opt {
             if is_punct_char(ch) {
                 let mapped = self.punctuation_for(ch);
-                self.emit_commit(mapped.to_string(), CommitSource::Engine, &mut effects);
+                self.emit_untracked_commit(mapped.to_string(), CommitSource::Engine, &mut effects);
                 return effects;
             }
             if ch != ' ' && ch.is_ascii_lowercase() {
+                self.refresh_sentence_model();
                 let input_before = self.backend.input();
                 let reply = self.backend.process_key(&ev);
                 if reply.consumed {
@@ -1372,6 +1425,6 @@ impl Engine {
         };
         let idx = self.highlight.min(self.candidates.len() - 1);
         self.select_candidate_at(idx, effects);
-        self.emit_commit(mapped.to_string(), CommitSource::Engine, effects);
+        self.emit_untracked_commit(mapped.to_string(), CommitSource::Engine, effects);
     }
 }

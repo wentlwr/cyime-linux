@@ -9,10 +9,10 @@
 
 pub mod ffi;
 pub mod portable;
-pub mod rescore;
 pub mod rime_backend;
 pub mod types;
 
+pub use cyime_core::rescore;
 pub use types::*;
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -37,7 +37,7 @@ impl NativeError {
     }
 }
 
-/// Alias matching the module name used in `docs/ARCHITECTURE.md`.
+/// Short import path for the optional Rime backend.
 pub mod rime {
     pub use crate::rime_backend::RimeBackend;
 }

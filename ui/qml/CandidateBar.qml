@@ -78,8 +78,13 @@ Rectangle {
     border.color: theme.border
     implicitWidth: content.implicitWidth + theme.panelPadding * 2 + 2
     implicitHeight: content.implicitHeight + theme.panelPadding * 2 + 2
-    width: implicitWidth
-    height: implicitHeight
+    property int availableWidth: Screen.desktopAvailableWidth || 1920
+    property int availableHeight: Screen.desktopAvailableHeight || 1080
+    width: Math.min(implicitWidth, availableWidth)
+    height: Math.min(implicitHeight, availableHeight)
+    clip: true
+
+    readonly property int innerLimit: Math.max(1, availableWidth - 2 * theme.panelPadding - 2)
 
     TextMetrics {
         id: preeditMetrics
@@ -94,82 +99,95 @@ Rectangle {
         y: theme.panelPadding + 1
         spacing: 4
 
-        Row {
-            id: preeditRow
-            objectName: "preeditRow"
+        Flickable {
             visible: root.hasPreeditLine
-            spacing: 4
-
-            Text {
-                visible: root.auxLabel.length > 0
-                text: root.auxLabel
-                color: root.theme.accent
-                font.family: root.theme.fontFamily
-                font.pixelSize: root.theme.fontSize
-                font.bold: true
-            }
-
-            Text {
-                visible: root.auxStatus.length > 0
-                text: root.auxStatus
-                color: root.theme.commentFg
-                font.family: root.theme.fontFamily
-                font.pixelSize: Math.max(10, root.theme.fontSize - 2)
-            }
-
-            Text {
-                visible: root.preedit.length > 0 && root.preeditCursor < 0
-                text: root.preedit
-                color: root.theme.preeditFg
-                font.family: root.theme.fontFamily
-                font.pixelSize: root.theme.fontSize
-            }
+            width: Math.min(preeditRow.implicitWidth, root.innerLimit)
+            height: preeditRow.implicitHeight
+            contentWidth: preeditRow.implicitWidth
+            contentHeight: height
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            contentX: Math.min(Math.max(0, contentWidth - width),
+                               Math.max(0, preeditSplit.x + beforeCaret.width + 4 - width))
 
             Row {
-                id: preeditSplit
-                visible: root.preedit.length > 0 && root.preeditCursor >= 0
-                spacing: 0
+                id: preeditRow
+                objectName: "preeditRow"
+                spacing: 4
 
                 Text {
-                    text: root.cursorBefore
-                    color: root.theme.preeditFg
-                    font.family: root.theme.fontFamily
-                    font.pixelSize: root.theme.fontSize
-                }
-                Rectangle {
-                    width: 2
-                    height: preeditMetrics.height
-                    radius: 1
+                    visible: root.auxLabel.length > 0
+                    text: root.auxLabel
                     color: root.theme.accent
+                    font.family: root.theme.fontFamily
+                    font.pixelSize: root.theme.fontSize
+                    font.bold: true
                 }
+
                 Text {
-                    text: root.cursorAfter
+                    visible: root.auxStatus.length > 0
+                    text: root.auxStatus
+                    color: root.theme.commentFg
+                    font.family: root.theme.fontFamily
+                    font.pixelSize: Math.max(10, root.theme.fontSize - 2)
+                }
+
+                Text {
+                    visible: root.preedit.length > 0 && root.preeditCursor < 0
+                    text: root.preedit
                     color: root.theme.preeditFg
                     font.family: root.theme.fontFamily
                     font.pixelSize: root.theme.fontSize
                 }
+
+                Row {
+                    id: preeditSplit
+                    visible: root.preedit.length > 0 && root.preeditCursor >= 0
+                    spacing: 0
+
+                    Text {
+                        id: beforeCaret
+                        text: root.cursorBefore
+                        color: root.theme.preeditFg
+                        font.family: root.theme.fontFamily
+                        font.pixelSize: root.theme.fontSize
+                    }
+                    Rectangle {
+                        width: 2
+                        height: preeditMetrics.height
+                        radius: 1
+                        color: root.theme.accent
+                    }
+                    Text {
+                        text: root.cursorAfter
+                        color: root.theme.preeditFg
+                        font.family: root.theme.fontFamily
+                        font.pixelSize: root.theme.fontSize
+                    }
+                }
+
+                Text {
+                    visible: root.overlayMessage.length > 0
+                    text: root.overlayMessage
+                    color: root.theme.commentFg
+                    font.family: root.theme.fontFamily
+                    font.pixelSize: root.theme.fontSize
+                    font.italic: true
+                    elide: Text.ElideRight
+                    width: Math.min(implicitWidth, 260)
+                }
+
+                Text {
+                    visible: root.statusText.length > 0
+                    text: root.statusText
+                    color: root.theme.commentFg
+                    font.family: root.theme.fontFamily
+                    font.pixelSize: Math.max(10, root.theme.fontSize - 2)
+                    elide: Text.ElideRight
+                    width: Math.min(implicitWidth, 160)
+                }
             }
 
-            Text {
-                visible: root.overlayMessage.length > 0
-                text: root.overlayMessage
-                color: root.theme.commentFg
-                font.family: root.theme.fontFamily
-                font.pixelSize: root.theme.fontSize
-                font.italic: true
-                elide: Text.ElideRight
-                width: Math.min(implicitWidth, 260)
-            }
-
-            Text {
-                visible: root.statusText.length > 0
-                text: root.statusText
-                color: root.theme.commentFg
-                font.family: root.theme.fontFamily
-                font.pixelSize: Math.max(10, root.theme.fontSize - 2)
-                elide: Text.ElideRight
-                width: Math.min(implicitWidth, 160)
-            }
         }
 
         Row {
@@ -178,20 +196,33 @@ Rectangle {
             visible: root.hasCandidateLine
             spacing: 6
 
-            CandidateList {
-                id: candidateList
+            Flickable {
                 visible: root.candidates && root.candidates.length > 0
-                theme: root.theme
-                candidates: root.candidates
-                cursorIndex: root.cursorIndex
-                hasPrev: root.hasPrev
-                hasNext: root.hasNext
-                currentPage: root.currentPage
-                totalPages: root.totalPages
-                horizontal: true
-                onCandidateClicked: function (index) {
-                    root.candidateClicked(index);
+                width: Math.min(candidateList.width, Math.max(1, root.innerLimit - 64 -
+                                (pager.visible ? pager.width + candidateRow.spacing : 0)))
+                height: candidateList.height
+                contentWidth: candidateList.width
+                contentHeight: height
+                boundsBehavior: Flickable.StopAtBounds
+                clip: true
+                contentX: Math.max(0, Math.min(contentWidth - width,
+                                               candidateList.selectedRight - width))
+
+                CandidateList {
+                    id: candidateList
+                    theme: root.theme
+                    candidates: root.candidates
+                    cursorIndex: root.cursorIndex
+                    hasPrev: root.hasPrev
+                    hasNext: root.hasNext
+                    currentPage: root.currentPage
+                    totalPages: root.totalPages
+                    horizontal: true
+                    onCandidateClicked: function (index) {
+                        root.candidateClicked(index);
+                    }
                 }
+
             }
 
             Row {

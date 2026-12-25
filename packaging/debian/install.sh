@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CyIME 统一安装脚本（与 debian/cyime.install、PKGBUILD、cyime.spec、default.nix 共用布局）。
+# CyIME 统一安装脚本（与 PKGBUILD、cyime.spec、default.nix 共用布局）。
 #
 # 用法：
 #   packaging/debian/install.sh [--build-dir DIR] [--root DIR]
@@ -80,15 +80,11 @@ SYSTEMD_USER_DIR="${ROOT}${CYIME_PREFIX}/lib/systemd/user"
 
 SHERPA_LIBDIR="${ROOT}${CYIME_PREFIX}/lib/cyime"
 install -d -m 0755 "$BINDIR" "$LIBDIR" "$DATADIR" "$FCITX_ADDON_DIR" "$FCITX_IM_DIR" "$APP_DIR" "$SYSTEMD_USER_DIR"
-install -d -m 0755 "$DATADIR/themes" "$SHERPA_LIBDIR"
+install -d -m 0755 "$SHERPA_LIBDIR"
 
 # 主程序
 CYIME_BIN="$(resolve_artifact cyime)" || die "缺少 cyime（已查找 ${CYIME_BUILD_DIR}、${REPO_ROOT}/build、${REPO_ROOT}/target/release；先执行 cargo build --release）"
 install -m 0755 "${CYIME_BIN}" "${BINDIR}/cyime"
-# 可选守护进程二进制；默认由 `cyime daemon` 提供。
-if CYIMED_BIN="$(resolve_artifact cyimed)"; then
-    install -m 0755 "${CYIMED_BIN}" "${BINDIR}/cyimed"
-fi
 # 控制中心（Qt6/QML）
 if CC_BIN="$(resolve_artifact cyime-control-center)"; then
     install -m 0755 "${CC_BIN}" "${BINDIR}/cyime-control-center"
@@ -100,23 +96,11 @@ CYIME_UI_LIB="$(resolve_artifact libcyime-ui.so)" || die "缺少 libcyime-ui.so�
 install -m 0755 "${CYIME_LIB}" "${LIBDIR}/libcyime.so"
 install -m 0755 "${CYIME_UI_LIB}" "${LIBDIR}/libcyime-ui.so"
 
-# 主题（必需）
-for f in index.json aurora.json paper.json midnight.json README.md; do
-    [ -f "${REPO_ROOT}/data/themes/${f}" ] || die "缺少 data/themes/${f}"
-done
-install -m 0644 "${REPO_ROOT}/data/themes/aurora.json" "${DATADIR}/themes/aurora.json"
-install -m 0644 "${REPO_ROOT}/data/themes/paper.json" "${DATADIR}/themes/paper.json"
-install -m 0644 "${REPO_ROOT}/data/themes/midnight.json" "${DATADIR}/themes/midnight.json"
-install -m 0644 "${REPO_ROOT}/data/themes/index.json" "${DATADIR}/themes/index.json"
-install -m 0644 "${REPO_ROOT}/data/themes/README.md" "${DATADIR}/themes/README.md"
-
-# 可选数据目录：schemas / models（存在且非空时安装）
-for sub in schemas models; do
-    if [ -d "${REPO_ROOT}/data/${sub}" ] && [ -n "$(ls -A "${REPO_ROOT}/data/${sub}" 2>/dev/null)" ]; then
-        install -d -m 0755 "${DATADIR}/${sub}"
-        cp -a "${REPO_ROOT}/data/${sub}/." "${DATADIR}/${sub}/"
-    fi
-done
+# 与布局检查共用安装清单，只复制当前主题和内置模型。
+runtime_data="$("${REPO_ROOT}/packaging/check-layout.sh" --list-data)"
+while IFS= read -r asset; do
+    install -Dm0644 "${REPO_ROOT}/data/$asset" "$DATADIR/$asset"
+done <<< "$runtime_data"
 
 # sherpa-onnx 运行时（语音听写）：cyime 通过 $ORIGIN/../lib/cyime rpath 加载
 for lib in libsherpa-onnx-c-api.so libonnxruntime.so; do

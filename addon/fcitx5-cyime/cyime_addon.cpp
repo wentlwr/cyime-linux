@@ -18,6 +18,8 @@
 #include <fcitx/inputpanel.h>
 #include <fcitx/instance.h>
 #include <fcitx/userinterface.h>
+#include <fcitx/surroundingtext.h>
+#include <fcitx-utils/utf8.h>
 
 #include <json-c/json.h>
 
@@ -58,7 +60,6 @@ namespace {
 
 constexpr int kHoldThresholdMs = 850;
 constexpr int kDictationStartTimeoutMs = 30000; // cold speech model load can take several seconds
-constexpr uint64_t kDictationMaxMs = 620000;
 constexpr size_t kMicChunkBytes = 3200; // 100 ms of 16 kHz mono s16le PCM
 
 struct MicProcess {
@@ -338,7 +339,12 @@ int64_t keyEventId(const fcitx::Key &key) {
     if (key.code() > 0) {
         return static_cast<int64_t>(key.code());
     }
-    return -static_cast<int64_t>(key.sym());
+    // Some frontends omit hardware codes and change the symbol on Shift release.
+    const auto sym = key.sym();
+    if (sym >= FcitxKey_A && sym <= FcitxKey_Z) {
+        return -(static_cast<int64_t>(sym) + FcitxKey_a - FcitxKey_A);
+    }
+    return -static_cast<int64_t>(sym);
 }
 
 fcitx::KeyStates heldModifierStates() {
@@ -516,12 +522,6 @@ bool buildKeyInput(const fcitx::KeyEvent &event, cyime::KeyInput &out) {
     if (cp == 0 || cp < 0x20 || cp == 0x7f) {
         return false;
     }
-    // The core only understands lowercase letter input; Fcitx5 normalizes
-    // Shift+letter to the uppercase keysym, so fold it back (the shift state is
-    // preserved in `mods` from the raw key).
-    if (cp >= 'A' && cp <= 'Z') {
-        cp = cp - 'A' + 'a';
-    }
     out.code.clear();
     appendUtf8(out.code, cp);
     return true;
@@ -678,9 +678,12 @@ uint64_t jsonU64Field(json_object *obj, const char *key) {
 class CyimeCandidateWord final : public fcitx::CandidateWord {
 public:
     CyimeCandidateWord(const std::string &text, const std::optional<std::string> &label,
-                       bool placeHolder, std::function<void(fcitx::InputContext *)> onSelect)
+                       const std::optional<std::string> &comment, bool placeHolder, std::function<void(fcitx::InputContext *)> onSelect)
         : onSelect_(std::move(onSelect)) {
         setText(fcitx::Text(text));
+        if (comment && !comment->empty()) {
+            setComment(fcitx::Text(*comment));
+        }
         if (label && !label->empty()) {
             setCustomLabel(fcitx::Text(*label));
         }
@@ -719,6 +722,9 @@ private:
         std::unique_ptr<cyime::Engine> engine;
         cyime::Snapshot snapshot;
         bool hasPanel = false;
+        // Remember the actual insertion site, even when identical words occur twice.
+        std::optional<unsigned int> commitStart;
+        std::string committed;
         bool shiftTapPending = false;
         bool backspaceHoldConsumed = false;
         fcitx::KeySym shiftTapSym = FcitxKey_None;
@@ -791,6 +797,7 @@ private:
 
     bool configLoaded_ = false;
     bool hasConfigJson_ = false;
+    bool showComment_ = true;
     std::string configJson_;
     std::thread configPollThread_;
     std::mutex configPollMutex_;
@@ -806,7 +813,7 @@ private:
     fcitx::KeySym triggerSym_ = FcitxKey_None;
     fcitx::KeyStates triggerMods_{fcitx::KeyState::NoState};
     std::string triggerMode_ = "hold";
-    bool triggerKeyDown_ = false;
+    int64_t triggerDownId_ = 0;
 
     bool holdActive_ = false;
     bool holdThresholdFired_ = false;
@@ -1131,8 +1138,9 @@ void CyimeIme::applyTriggerSpec(const std::string &spec) {
         FCITX_WARN() << "cyime: cannot parse voice_trigger key spec:" << spec;
         return;
     }
-    triggerSym_ = sym;
-    triggerMods_ = mods;
+    const auto normalized = fcitx::Key(sym, mods).normalize();
+    triggerSym_ = normalized.sym();
+    triggerMods_ = normalized.states();
     triggerValid_ = true;
     FCITX_INFO() << "cyime: voice trigger" << spec << "mode" << triggerMode_;
 }
@@ -1158,6 +1166,11 @@ void CyimeIme::applyConfigJson(json_object *payload) {
     }
 
     std::string schema = "rime_ice";
+    json_object *candidate = nullptr;
+    json_object *show = nullptr;
+    showComment_ = !json_object_object_get_ex(payload, "candidate", &candidate) ||
+                   !json_object_object_get_ex(candidate, "show_comment", &show) ||
+                   json_object_get_boolean(show);
     std::string triggerSpec;
     std::string triggerMode = "hold";
     json_object *schemaObj = nullptr;
@@ -1224,7 +1237,18 @@ void CyimeIme::applyConfigJson(json_object *payload) {
         }
     }
     schema_ = schema;
-    triggerMode_ = triggerMode == "toggle" ? "toggle" : "hold";
+    json_object *speech = nullptr;
+    json_object *enabled = nullptr;
+    if (!json_object_object_get_ex(payload, "speech", &speech) ||
+        !json_object_object_get_ex(speech, "enabled", &enabled) ||
+        !json_object_is_type(enabled, json_type_boolean) || !json_object_get_boolean(enabled)) {
+        triggerSpec.clear();
+    }
+    triggerMode = triggerMode == "toggle" ? "toggle" : "hold";
+    if (triggerSpec != triggerSpec_ || triggerMode != triggerMode_) {
+        cancelDictation();
+    }
+    triggerMode_ = triggerMode;
     applyTriggerSpec(triggerSpec);
     configLoaded_ = true;
     for (auto &kv : states_) {
@@ -1330,7 +1354,7 @@ void CyimeIme::updatePanel(fcitx::InputContext *ic, IcState &st, const cyime::Sn
                                 : static_cast<int>(displayPreedit.size());
         fcitx::Text preedit(displayPreedit);
         preedit.setCursor(byteOff);
-        panel.setPreedit(preedit);
+        panel.setPreedit(snap.preedit.show_code_in_bar ? preedit : fcitx::Text());
         if (snap.preedit.style == "inline") {
             fcitx::Text clientPreedit(displayPreedit);
             clientPreedit.setCursor(byteOff);
@@ -1384,6 +1408,7 @@ void CyimeIme::updatePanel(fcitx::InputContext *ic, IcState &st, const cyime::Sn
                 }
             };
             auto word = std::make_unique<CyimeCandidateWord>(cand.text, cand.label,
+                                                              showComment_ ? cand.comment : std::nullopt,
                                                               !cand.selectable, std::move(onSelect));
             list->append(std::move(word));
         }
@@ -1425,7 +1450,35 @@ bool CyimeIme::applyReply(fcitx::InputContext *ic, IcState &st, const cyime::Rep
         return false;
     }
     const cyime::Snapshot &snap = reply.snapshot;
-    const bool composingBefore = st.snapshot.composing;
+    const bool composingBefore = st.snapshot.composing || st.snapshot.editing;
+    bool replacing = false;
+    // Validate the entire edit before performing either effect. A stale or
+    // unavailable surrounding-text cache cannot authorize a replacement.
+    for (const auto &eff : reply.effects) {
+        if (eff.type != cyime::Effect::Type::DeleteSurrounding) {
+            continue;
+        }
+        const auto &around = ic->surroundingText();
+        const bool matches = st.commitStart && ic->hasFocus() &&
+            ic->capabilityFlags().test(fcitx::CapabilityFlag::SurroundingText) &&
+            around.isValid() && around.cursor() == around.anchor() &&
+            eff.after == 0 && eff.before > 0 &&
+            static_cast<size_t>(eff.before) == fcitx::utf8::length(st.committed) &&
+            around.cursor() == *st.commitStart + static_cast<unsigned int>(eff.before) &&
+            around.text().compare(utf8ByteOffsetForChar(around.text(), *st.commitStart),
+                                  st.committed.size(), st.committed) == 0;
+        if (!matches) {
+            st.snapshot = st.engine->deactivate().snapshot;
+            st.commitStart.reset();
+            st.committed.clear();
+            clearPanel(ic, st);
+            if (event) {
+                event->filterAndAccept();
+            }
+            return true;
+        }
+        replacing = true;
+    }
 
     bool hadNonForwardEffect = false;
     bool hadForwardEffect = false;
@@ -1434,6 +1487,14 @@ bool CyimeIme::applyReply(fcitx::InputContext *ic, IcState &st, const cyime::Rep
         switch (eff.type) {
         case cyime::Effect::Type::Commit:
             if (!eff.text.empty()) {
+                if (!replacing) {
+                    const auto &around = ic->surroundingText();
+                    st.commitStart.reset();
+                    if (around.isValid() && around.anchor() == around.cursor()) {
+                        st.commitStart = around.cursor();
+                    }
+                }
+                st.committed = eff.text;
                 ic->commitString(eff.text);
                 hadNonForwardEffect = true;
             }
@@ -1464,7 +1525,7 @@ bool CyimeIme::applyReply(fcitx::InputContext *ic, IcState &st, const cyime::Rep
 
     st.snapshot = snap;
 
-    const bool uiAfter = snap.composing || !snap.preedit.text.empty() || !snap.candidates.empty();
+    const bool uiAfter = snap.editing || snap.composing || !snap.preedit.text.empty() || !snap.candidates.empty();
     bool consumed = hadNonForwardEffect || composingBefore || uiAfter;
     if (!hadNonForwardEffect && hadForwardEffect) {
         consumed = false;
@@ -1526,7 +1587,9 @@ void CyimeIme::deactivate(const fcitx::InputMethodEntry &, fcitx::InputContextEv
     }
     IcState *st = findState(ic);
     if (st && st->engine && st->engine->valid()) {
-        st->engine->escape();
+        st->engine->deactivate();
+        st->commitStart.reset();
+        st->committed.clear();
     }
     if (st) {
         clearPanel(ic, *st);
@@ -1553,7 +1616,9 @@ void CyimeIme::reset(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &
     }
     cyime::Reply reply;
     if (st->engine && st->engine->valid()) {
-        reply = st->engine->escape();
+        reply = st->engine->deactivate();
+        st->commitStart.reset();
+        st->committed.clear();
     }
     clearPanel(ic, *st);
     st->snapshot = reply.ok ? reply.snapshot : cyime::Snapshot{};
@@ -1569,7 +1634,7 @@ bool CyimeIme::matchesTrigger(const fcitx::KeyEvent &event) const {
     if (event.key().sym() != triggerSym_) {
         return false;
     }
-    const auto states = event.rawKey().states();
+    const auto states = event.key().states();
     const auto mask = fcitx::KeyStates(fcitx::KeyState::Ctrl) | fcitx::KeyStates(fcitx::KeyState::Alt) |
                       fcitx::KeyStates(fcitx::KeyState::Shift) | fcitx::KeyStates(fcitx::KeyState::Super) |
                       fcitx::KeyStates(fcitx::KeyState::CapsLock);
@@ -1655,6 +1720,11 @@ void CyimeIme::onHoldThreshold() {
     if (!holdActive_ || holdThresholdFired_) {
         return;
     }
+    if (!triggerValid_ || triggerDownId_ != holdTriggerKeyId_ ||
+        !pressedKeys_.count(holdTriggerKeyId_)) {
+        handleTriggerRelease();
+        return;
+    }
     holdThresholdFired_ = true;
     fcitx::InputContext *ic = findInputContextByUuid(holdIcUuid_);
     if (!ic || !ic->hasFocus()) {
@@ -1702,6 +1772,7 @@ void CyimeIme::requestStopDictation() {
 
 void CyimeIme::cancelDictation() {
     hideDictationUi();
+    triggerDownId_ = 0;
     ++dictationEpoch_;
     dictationActive_ = false;
     dictationStopRequested_ = false;
@@ -1772,7 +1843,7 @@ void CyimeIme::processDictationEvent(const DictationEvent &ev) {
         }
         break;
     case DictationEvent::Final: {
-        FCITX_INFO() << "cyime: dictation final" << ev.text;
+        FCITX_INFO() << "cyime: dictation final";
         hideDictationUi();
         dictationActive_ = false;
         dictationStopRequested_ = false;
@@ -1786,7 +1857,7 @@ void CyimeIme::processDictationEvent(const DictationEvent &ev) {
         break;
     }
     case DictationEvent::Failed: {
-        FCITX_WARN() << "cyime: dictation failed" << ev.text;
+        FCITX_WARN() << "cyime: dictation failed";
         if (!ev.text.empty()) {
             setDictationErrorUi(ev.text);
             scheduleDictationUiHide(3000);
@@ -1829,156 +1900,66 @@ void CyimeIme::dictationWorkerLoop(uint64_t epoch, WorkerCtx *ctx) {
         ev.text = text;
         post(std::move(ev));
     };
+    // An out-of-date key binding must never start a recorder before the daemon
+    // has verified speech.enabled and successfully opened the session.
+    cyime::ipc::ControlClient client;
+    const auto startDeadline = std::chrono::steady_clock::now() +
+                               std::chrono::milliseconds(kDictationStartTimeoutMs);
+    cyime::ipc::ControlReply start;
+    while (!ctx->cancel.load() && !ctx->stop.load()) {
+        start = client.dictationStart("dictation", "", 1500, &ctx->cancel);
+        if (start.ok || start.errCode != "busy" || start.errMessage != "speech_model_loading" ||
+            std::chrono::steady_clock::now() >= startDeadline) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    const uint64_t session = start.payloadU64("session_id", 0);
+    if (ctx->cancel.load() || ctx->stop.load() || !start.ok || !session) {
+        if (session) {
+            client.dictationCancel(session, 300, nullptr);
+        }
+        if (!ctx->cancel.load()) {
+            postFailed(ctx->stop.load() ? "" : "语音输入启动失败，请检查语音开关和模型");
+        }
+        return;
+    }
+    const auto seconds = std::clamp<uint64_t>(start.payloadU64("max_seconds", 60), 1, 600);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
     MicProcess mic;
     std::string micCommand;
     if (!startMicrophone(mic, micCommand)) {
+        client.dictationCancel(session, 300, nullptr);
         postFailed("语音输入启动失败：无法启动麦克风采集");
         return;
     }
     FCITX_INFO() << "cyime: dictation microphone started via" << micCommand;
-    struct MicReaper {
-        MicProcess *mic;
-        ~MicReaper() { stopMicrophone(*mic); }
-    } micReaper{&mic};
-
-    std::vector<uint8_t> pending;
-    pending.reserve(kMicChunkBytes * 2);
-
-    auto drainMic = [&]() -> bool {
-        if (mic.fd < 0) {
-            return true;
+    // Stop the child even if an IPC send or recognition blocks. The guard owns
+    // the PID until its watchdog has joined, so a recycled PID is never signalled.
+    struct Recorder {
+        MicProcess &mic;
+        std::jthread watchdog;
+        void stop() {
+            if (watchdog.joinable()) {
+                watchdog.request_stop();
+                watchdog.join();
+            }
+            stopMicrophone(mic);
         }
-        uint8_t buf[4096];
-        for (;;) {
-            const ssize_t n = read(mic.fd, buf, sizeof(buf));
-            if (n > 0) {
-                pending.insert(pending.end(), buf, buf + n);
-                continue;
+        ~Recorder() { stop(); }
+    } recorder{mic, std::jthread([pid = mic.pid, deadline, ctx](std::stop_token token) {
+        while (!token.stop_requested()) {
+            if (ctx->cancel.load() || ctx->stop.load() ||
+                std::chrono::steady_clock::now() >= deadline) {
+                ctx->stop.store(true);
+                kill(pid, SIGTERM);
+                return;
             }
-            if (n < 0 && errno == EINTR) {
-                continue;
-            }
-            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-                return true;
-            }
-            return false;
-        }
-    };
-
-    // Capture while the daemon connects and (possibly) loads the speech model.
-    // Audio that arrives before dictation_start replies is buffered and flushed
-    // once the session exists, so the first words after pressing are not lost
-    // to a cold model load or a daemon restart.
-    cyime::ipc::ControlClient client;
-    struct StartResult {
-        std::mutex mutex;
-        bool done = false;
-        bool ok = false;
-        uint64_t session = 0;
-        std::string error;
-    } startResult;
-    std::thread starter([&client, &startResult, ctx]() {
-        bool ok = false;
-        uint64_t session = 0;
-        std::string error;
-        if (!client.ensureConnected(400, &ctx->cancel)) {
-            if (!ctx->cancel.load()) {
-                error = "语音输入不可用：未连接 CyIME 守护进程";
-            }
-        } else if (!ctx->cancel.load()) {
-            auto start = client.dictationStart("dictation", "zh", kDictationStartTimeoutMs, &ctx->cancel);
-            if (start.ok) {
-                session = start.payloadU64("session_id", 0);
-                if (session == 0) {
-                    error = "语音输入启动失败：缺少会话编号";
-                } else {
-                    ok = true;
-                }
-            } else {
-                error = start.errMessage.empty() ? "语音输入启动失败"
-                                                 : ("语音输入启动失败：" + start.errMessage);
-            }
-        }
-        std::lock_guard<std::mutex> lock(startResult.mutex);
-        startResult.ok = ok;
-        startResult.session = session;
-        startResult.error = std::move(error);
-        startResult.done = true;
-    });
-    struct StarterJoiner {
-        std::thread *thread = nullptr;
-        ~StarterJoiner() {
-            if (thread && thread->joinable()) {
-                thread->join();
-            }
-        }
-    } starterJoiner{&starter};
-
-    bool startDone = false;
-    bool startOk = false;
-    uint64_t startSession = 0;
-    std::string startError;
-    bool micInterrupted = false;
-    while (!startDone && !micInterrupted) {
-        if (ctx->cancel.load()) {
-            break;
-        }
-        if (mic.fd >= 0) {
-            struct pollfd pfd {
-                mic.fd, POLLIN, 0
-            };
-            const int pr = ::poll(&pfd, 1, 20);
-            if (pr > 0 && (pfd.revents & (POLLIN | POLLHUP | POLLERR))) {
-                if (!drainMic()) {
-                    micInterrupted = true;
-                    break;
-                }
-            }
-            if (ctx->stop.load()) {
-                // Released before the daemon answered: keep what was captured and
-                // stop the recorder while the start reply is still pending.
-                drainMic();
-                stopMicrophone(mic);
-            }
-        } else {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
-        {
-            std::lock_guard<std::mutex> lock(startResult.mutex);
-            if (startResult.done) {
-                startDone = true;
-                startOk = startResult.ok;
-                startSession = startResult.session;
-                startError = startResult.error;
-            }
-        }
-    }
-    if (micInterrupted) {
-        ctx->cancel.store(true);
-    }
-    if (micInterrupted || ctx->cancel.load()) {
-        starter.join();
-        uint64_t created = 0;
-        {
-            std::lock_guard<std::mutex> lock(startResult.mutex);
-            if (startResult.ok) {
-                created = startResult.session;
-            }
-        }
-        if (created != 0) {
-            client.dictationCancel(created, 300, nullptr);
-        }
-        if (micInterrupted) {
-            postFailed("语音输入中断：麦克风采集中断");
-        }
-        return;
-    }
-    starter.join();
-    if (!startOk) {
-        postFailed(startError.empty() ? "语音输入启动失败" : startError);
-        return;
-    }
-    const uint64_t session = startSession;
+    })};
+    std::vector<uint8_t> pending;
+    pending.reserve(kMicChunkBytes * 2);
     {
         DictationEvent ev;
         ev.kind = DictationEvent::Started;
@@ -2035,6 +2016,12 @@ void CyimeIme::dictationWorkerLoop(uint64_t epoch, WorkerCtx *ctx) {
                 gotEvents = true;
                 terminal = true;
                 break;
+            } else if (type == "session_state" &&
+                       (jsonStringField(item, "state") == "cancelled" ||
+                        jsonStringField(item, "state") == "failed")) {
+                postFailed("语音输入已取消或失败");
+                terminal = true;
+                return;
             } else if (type == "session_state" || type == "level") {
                 gotEvents = true;
             }
@@ -2055,28 +2042,23 @@ void CyimeIme::dictationWorkerLoop(uint64_t epoch, WorkerCtx *ctx) {
         return !terminal;
     };
 
-    while (pending.size() >= kMicChunkBytes) {
-        if (!sendAudio(pending.data(), kMicChunkBytes)) {
-            if (!terminal) {
-                client.dictationCancel(session, 300, nullptr);
-            }
-            return;
-        }
-        pending.erase(pending.begin(),
-                      pending.begin() + static_cast<std::ptrdiff_t>(kMicChunkBytes));
-    }
     bool stopSent = false;
     bool stopReplyLost = false;
     std::string stopError;
     std::chrono::steady_clock::time_point stopDeadline{};
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kDictationMaxMs);
     while (true) {
         if (ctx->cancel.load()) {
-            stopMicrophone(mic);
-            client.dictationCancel(session, 300, &ctx->cancel);
+            recorder.stop();
+            client.dictationCancel(session, 300, nullptr);
             return;
         }
+        if (!stopSent && std::chrono::steady_clock::now() >= deadline) {
+            ctx->stop.store(true);
+        }
         if (ctx->stop.load() && !stopSent) {
+            if (std::chrono::steady_clock::now() >= deadline) {
+                FCITX_INFO() << "cyime: dictation recording limit reached";
+            }
             uint8_t drain[4096];
             if (mic.fd >= 0) {
                 for (;;) {
@@ -2091,11 +2073,11 @@ void CyimeIme::dictationWorkerLoop(uint64_t epoch, WorkerCtx *ctx) {
                     break;
                 }
             }
-            stopMicrophone(mic);
+            recorder.stop();
             while (pending.size() >= kMicChunkBytes) {
                 if (!sendAudio(pending.data(), kMicChunkBytes)) {
                     if (!terminal) {
-                        client.dictationCancel(session, 300, &ctx->cancel);
+                        client.dictationCancel(session, 300, nullptr);
                     }
                     return;
                 }
@@ -2108,7 +2090,7 @@ void CyimeIme::dictationWorkerLoop(uint64_t epoch, WorkerCtx *ctx) {
                 }
                 if (!sendAudio(pending.data(), pending.size())) {
                     if (!terminal) {
-                        client.dictationCancel(session, 300, &ctx->cancel);
+                        client.dictationCancel(session, 300, nullptr);
                     }
                     return;
                 }
@@ -2126,7 +2108,7 @@ void CyimeIme::dictationWorkerLoop(uint64_t epoch, WorkerCtx *ctx) {
                 stopReplyLost = true;
                 stopError = stopResp.errMessage.empty() ? "语音输入停止失败"
                                                         : ("语音输入停止失败：" + stopResp.errMessage);
-                FCITX_WARN() << "cyime: dictation stop not confirmed, keep polling:" << stopError;
+                FCITX_WARN() << "cyime: dictation stop not confirmed, keep polling";
             }
         }
         if (!stopSent && mic.fd >= 0) {
@@ -2142,29 +2124,25 @@ void CyimeIme::dictationWorkerLoop(uint64_t epoch, WorkerCtx *ctx) {
                     while (pending.size() >= kMicChunkBytes) {
                         if (!sendAudio(pending.data(), kMicChunkBytes)) {
                             if (!terminal) {
-                                stopMicrophone(mic);
-                                client.dictationCancel(session, 300, &ctx->cancel);
+                                recorder.stop();
+                                client.dictationCancel(session, 300, nullptr);
                             }
                             return;
                         }
                         pending.erase(pending.begin(),
                                       pending.begin() + static_cast<std::ptrdiff_t>(kMicChunkBytes));
                     }
+                } else if (ctx->stop.load() || ctx->cancel.load()) {
+                    continue;
                 } else if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) {
-                    stopMicrophone(mic);
-                    client.dictationCancel(session, 300, &ctx->cancel);
+                    recorder.stop();
+                    client.dictationCancel(session, 300, nullptr);
                     postFailed("语音输入中断：麦克风采集中断");
                     return;
                 }
             }
         }
-        if (std::chrono::steady_clock::now() > deadline) {
-            stopMicrophone(mic);
-            client.dictationCancel(session, 300, &ctx->cancel);
-            postFailed("语音输入超时");
-            return;
-        }
-        if (stopSent && stopReplyLost && std::chrono::steady_clock::now() > stopDeadline) {
+        if (stopSent && std::chrono::steady_clock::now() > stopDeadline) {
             if (!ctx->cancel.load()) {
                 postFailed(stopError.empty() ? "语音输入超时" : stopError);
             }
@@ -2173,8 +2151,8 @@ void CyimeIme::dictationWorkerLoop(uint64_t epoch, WorkerCtx *ctx) {
         gotEvents = false;
         auto poll = client.dictationPoll(session, stopReplyLost ? 1000 : 300, &ctx->cancel);
         if (ctx->cancel.load()) {
-            stopMicrophone(mic);
-            client.dictationCancel(session, 300, &ctx->cancel);
+            recorder.stop();
+            client.dictationCancel(session, 300, nullptr);
             return;
         }
         if (!poll.ok) {
@@ -2213,18 +2191,24 @@ void CyimeIme::keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent &event)
         pressedKeys_[rawKeyId] = rawKey.sym();
     }
 
-    if (triggerValid_ && matchesTrigger(event)) {
+    // A modifier may be released first. Never re-match the original chord on key-up.
+    if (release && holdActive_ && rawKeyId != holdTriggerKeyId_ &&
+        isTriggerComboModifier(rawKey.sym(), triggerMods_)) {
+        handleTriggerRelease();
+    }
+    const bool triggerReleased = release && triggerDownId_ && rawKeyId == triggerDownId_;
+    if (triggerReleased || (!release && matchesTrigger(event))) {
         FCITX_INFO() << "cyime: trigger key" << (release ? "release" : "press") << triggerSpec_;
         if (!release) {
-            if (!triggerKeyDown_) {
-                triggerKeyDown_ = true;
+            if (!triggerDownId_) {
                 handleTriggerPress(ic, rawKeyId);
+                triggerDownId_ = rawKeyId;
             } else if (triggerMode_ == "hold" && holdThresholdFired_) {
                 event.filterAndAccept();
                 return;
             }
         } else {
-            triggerKeyDown_ = false;
+            triggerDownId_ = 0;
             handleTriggerRelease();
         }
         // Hold-mode trigger events pass through: before the hold threshold fires the key
@@ -2236,7 +2220,6 @@ void CyimeIme::keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent &event)
         return;
     }
     if (release) {
-        triggerKeyDown_ = false;
         if (sym == FcitxKey_BackSpace) {
             if (IcState *st = findState(ic)) {
                 st->backspaceHoldConsumed = false;

@@ -10,6 +10,7 @@ pub mod paths;
 pub mod settings;
 pub mod snapshot;
 pub mod speech;
+pub mod timestamp;
 
 pub use command::*;
 pub use ipc::*;
@@ -38,7 +39,8 @@ pub const SENTENCE_RESCORE_SCHEMAS: &[&str] = &[
 ];
 
 pub fn schema_allows_sentence_rescore(schema_id: &str, schema_kind: SchemaKind) -> bool {
-    matches!(schema_kind, SchemaKind::FullPinyin | SchemaKind::DoublePinyin)
-        && SENTENCE_RESCORE_SCHEMAS.contains(&schema_id)
+    matches!(
+        schema_kind,
+        SchemaKind::FullPinyin | SchemaKind::DoublePinyin
+    ) && SENTENCE_RESCORE_SCHEMAS.contains(&schema_id)
 }
-

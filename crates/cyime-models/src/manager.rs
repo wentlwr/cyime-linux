@@ -30,7 +30,6 @@ impl Write for LimitedWriter<'_> {
     }
 }
 
-use chrono::Utc;
 use cyime_protocol::{atomic_write, VerifyReport, XdgPaths};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -46,7 +45,7 @@ const STATE_SCHEMA: u32 = 1;
 const MAX_ZIP_ENTRIES: usize = 2048;
 
 fn now_rfc3339() -> String {
-    Utc::now().to_rfc3339()
+    cyime_protocol::timestamp::utc_timestamp()
 }
 
 fn random_suffix() -> String {
@@ -75,7 +74,10 @@ fn current_len(path: &Path) -> u64 {
 
 fn ensure_private_dir(path: &Path) -> io::Result<()> {
     if !path.exists() {
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path)?;
     }
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))
 }
@@ -128,7 +130,10 @@ fn copy_dir_secure(src: &Path, dst: &Path) -> io::Result<()> {
     for entry in WalkDir::new(src).follow_links(false) {
         let entry = entry.map_err(|e| io::Error::other(e.to_string()))?;
         let ft = entry.file_type();
-        let rel = entry.path().strip_prefix(src).map_err(|e| io::Error::other(e.to_string()))?;
+        let rel = entry
+            .path()
+            .strip_prefix(src)
+            .map_err(|e| io::Error::other(e.to_string()))?;
         if rel.as_os_str().is_empty() {
             continue;
         }
@@ -159,13 +164,21 @@ fn safe_relative(path: &str) -> bool {
         && !path.starts_with('/')
         && !path.contains('\\')
         && !path.contains('\0')
-        && path.split('/').all(|s| !s.is_empty() && s != "." && s != "..")
+        && path
+            .split('/')
+            .all(|s| !s.is_empty() && s != "." && s != "..")
 }
 
 fn partial_component(file: &str) -> String {
     let safe: String = file
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
         .take(24)
         .collect();
     let digest = Sha256::digest(file.as_bytes());
@@ -212,7 +225,9 @@ fn prune_staging_to_files(root: &Path, files: &[InstalledFile]) -> io::Result<()
 fn check_safe_id(id: &str) -> Result<(), ModelError> {
     let ok = !id.is_empty()
         && id.len() <= 64
-        && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
     if ok {
         Ok(())
     } else {
@@ -257,7 +272,10 @@ fn default_state_schema() -> u32 {
 
 impl Default for InstalledState {
     fn default() -> Self {
-        Self { schema: STATE_SCHEMA, models: BTreeMap::new() }
+        Self {
+            schema: STATE_SCHEMA,
+            models: BTreeMap::new(),
+        }
     }
 }
 
@@ -337,12 +355,23 @@ pub struct ModelManager {
 }
 
 impl ModelManager {
-    pub fn new(paths: XdgPaths, catalog: ModelCatalog, downloader: Box<dyn Downloader>, offline: bool) -> Self {
+    pub fn new(
+        paths: XdgPaths,
+        catalog: ModelCatalog,
+        downloader: Box<dyn Downloader>,
+        offline: bool,
+    ) -> Self {
         let mut resource_roots = vec![paths.system_models_dir()];
         if paths.models_dir() != paths.system_models_dir() {
             resource_roots.push(paths.models_dir());
         }
-        Self { paths, catalog, downloader, offline, resource_roots }
+        Self {
+            paths,
+            catalog,
+            downloader,
+            offline,
+            resource_roots,
+        }
     }
 
     /// Add an extra directory that may contain bundled model directories (for example the
@@ -377,7 +406,9 @@ impl ModelManager {
     }
 
     pub fn bundled_dir_for_id(&self, id: &str) -> Option<PathBuf> {
-        self.catalog.get(id).and_then(|entry| self.bundled_dir(entry))
+        self.catalog
+            .get(id)
+            .and_then(|entry| self.bundled_dir(entry))
     }
 
     /// Directory of a user-installed version recorded in `installed.json`.
@@ -390,7 +421,8 @@ impl ModelManager {
 
     /// User-installed directory first, then a bundled copy.
     pub fn available_dir(&self, id: &str) -> Option<PathBuf> {
-        self.installed_dir(id).or_else(|| self.bundled_dir_for_id(id))
+        self.installed_dir(id)
+            .or_else(|| self.bundled_dir_for_id(id))
     }
 
     /// True when installation is offline: either the owner set `offline`, or the
@@ -427,14 +459,17 @@ impl ModelManager {
     }
 
     fn save_state(&self, state: &InstalledState) -> Result<(), ModelError> {
-        let bytes = serde_json::to_vec_pretty(state)
-            .map_err(|e| ModelError::InvalidManifest(format!("cannot serialize installed state: {e}")))?;
+        let bytes = serde_json::to_vec_pretty(state).map_err(|e| {
+            ModelError::InvalidManifest(format!("cannot serialize installed state: {e}"))
+        })?;
         atomic_write(&self.state_path(), &bytes, 0o600)?;
         Ok(())
     }
 
     fn require_entry(&self, id: &str) -> Result<&ModelEntry, ModelError> {
-        self.catalog.get(id).ok_or_else(|| ModelError::UnknownModel(id.to_string()))
+        self.catalog
+            .get(id)
+            .ok_or_else(|| ModelError::UnknownModel(id.to_string()))
     }
 
     /// List catalog entries with their install state.
@@ -444,10 +479,13 @@ impl ModelManager {
             .entries()
             .iter()
             .map(|entry| {
-                let user_installed = state
-                    .models
-                    .get(&entry.id)
-                    .filter(|m| self.paths.models_dir().join(&entry.id).join(&m.current).is_dir());
+                let user_installed = state.models.get(&entry.id).filter(|m| {
+                    self.paths
+                        .models_dir()
+                        .join(&entry.id)
+                        .join(&m.current)
+                        .is_dir()
+                });
                 let bundled_dir = self.bundled_dir(entry);
                 let (installed_version, installed_path) = match user_installed {
                     Some(m) => (
@@ -543,7 +581,11 @@ impl ModelManager {
                 continue;
             }
             let _ = fs::remove_file(&chunk);
-            let range: Option<ByteRange> = if offset > 0 { Some((offset, u64::MAX)) } else { None };
+            let range: Option<ByteRange> = if offset > 0 {
+                Some((offset, u64::MAX))
+            } else {
+                None
+            };
 
             let fetch_result = {
                 let mut file = fs::OpenOptions::new()
@@ -556,15 +598,17 @@ impl ModelManager {
                 // A server may ignore Range and return the whole body (200), which is
                 // written to `chunk` and then replaces `part`; allow up to the full size.
                 let allowed = expected_size;
-                let mut limited = LimitedWriter {
-                    inner: &mut sink,
-                    remaining: allowed.saturating_add(1),
-                    written: 0,
+                let (res, written, limited_flush) = {
+                    let mut limited = LimitedWriter {
+                        inner: &mut sink,
+                        remaining: allowed.saturating_add(1),
+                        written: 0,
+                    };
+                    let res = self.downloader.fetch(url, range, &mut limited);
+                    let written = limited.written;
+                    let limited_flush = limited.flush();
+                    (res, written, limited_flush)
                 };
-                let res = self.downloader.fetch(url, range, &mut limited);
-                let written = limited.written;
-                let limited_flush = limited.flush();
-                drop(limited);
                 let flushed = limited_flush.and_then(|_| sink.flush());
                 match res {
                     Ok(resp) => {
@@ -598,14 +642,22 @@ impl ModelManager {
                     });
                     continue;
                 }
-                Err(e @ DownloadError::Status(code)) if code != 408 && code != 429 && code < 500 => {
+                Err(e @ DownloadError::Status(code))
+                    if code != 408 && code != 429 && code < 500 =>
+                {
                     // Permanent HTTP errors (404, 403, ...) are not retried; move on to the next mirror.
                     let _ = fs::remove_file(&chunk);
-                    return Err(ModelError::Download { id: String::new(), message: format!("{url}: {e}") });
+                    return Err(ModelError::Download {
+                        id: String::new(),
+                        message: format!("{url}: {e}"),
+                    });
                 }
                 Err(e) => {
                     let _ = fs::remove_file(&chunk);
-                    last_err = Some(ModelError::Download { id: String::new(), message: format!("{url}: {e}") });
+                    last_err = Some(ModelError::Download {
+                        id: String::new(),
+                        message: format!("{url}: {e}"),
+                    });
                     // Keep partial bytes in `part`; the next attempt resumes from them.
                     continue;
                 }
@@ -614,7 +666,11 @@ impl ModelManager {
             if offset > 0 {
                 match response.status {
                     206 => {
-                        let Some(cr) = response.content_range.as_deref().and_then(parse_content_range) else {
+                        let Some(cr) = response
+                            .content_range
+                            .as_deref()
+                            .and_then(parse_content_range)
+                        else {
                             let _ = fs::remove_file(&chunk);
                             last_err = Some(ModelError::Download {
                                 id: String::new(),
@@ -640,7 +696,10 @@ impl ModelManager {
                             if total != expected_size {
                                 let _ = fs::remove_file(part);
                                 let _ = fs::remove_file(&chunk);
-                                return Err(ModelError::SizeMismatch { expected: expected_size, actual: total });
+                                return Err(ModelError::SizeMismatch {
+                                    expected: expected_size,
+                                    actual: total,
+                                });
                             }
                         }
                         append_file(&chunk, part)?;
@@ -675,7 +734,10 @@ impl ModelManager {
             let now = current_len(part);
             if now > expected_size {
                 let _ = fs::remove_file(part);
-                return Err(ModelError::SizeMismatch { expected: expected_size, actual: now });
+                return Err(ModelError::SizeMismatch {
+                    expected: expected_size,
+                    actual: now,
+                });
             }
             if now == expected_size {
                 let actual = sha256_file_hex(part)?;
@@ -703,12 +765,19 @@ impl ModelManager {
 
     /// Verify the files inside `dir` against the catalog's per-file hashes, or (when the
     /// catalog has none) against the `manifest.json` shipped inside the directory.
-    fn verify_dir_source(&self, entry: &ModelEntry, dir: &Path) -> Result<Vec<InstalledFile>, ModelError> {
+    fn verify_dir_source(
+        &self,
+        entry: &ModelEntry,
+        dir: &Path,
+    ) -> Result<Vec<InstalledFile>, ModelError> {
         let meta = fs::symlink_metadata(dir).map_err(|_| {
             ModelError::MissingFile(format!("source directory {} does not exist", dir.display()))
         })?;
         if !meta.is_dir() {
-            return Err(ModelError::MissingFile(format!("{} is not a directory", dir.display())));
+            return Err(ModelError::MissingFile(format!(
+                "{} is not a directory",
+                dir.display()
+            )));
         }
         let expected = entry.expected_file_hashes();
         if !expected.is_empty() {
@@ -736,14 +805,22 @@ impl ModelManager {
                         actual,
                     });
                 }
-                out.push(InstalledFile { path: rel.clone(), bytes: md.len(), sha256: actual });
+                out.push(InstalledFile {
+                    path: rel.clone(),
+                    bytes: md.len(),
+                    sha256: actual,
+                });
             }
             return Ok(out);
         }
         self.verify_manifest_dir(entry, dir)
     }
 
-    fn verify_manifest_dir(&self, entry: &ModelEntry, dir: &Path) -> Result<Vec<InstalledFile>, ModelError> {
+    fn verify_manifest_dir(
+        &self,
+        entry: &ModelEntry,
+        dir: &Path,
+    ) -> Result<Vec<InstalledFile>, ModelError> {
         let manifest_path = dir.join("manifest.json");
         let manifest_md = fs::symlink_metadata(&manifest_path).map_err(|_| {
             ModelError::InvalidManifest(format!(
@@ -823,10 +900,17 @@ impl ModelManager {
             }
             if let Some(bytes) = rec.bytes {
                 if bytes != md.len() {
-                    return Err(ModelError::SizeMismatch { expected: bytes, actual: md.len() });
+                    return Err(ModelError::SizeMismatch {
+                        expected: bytes,
+                        actual: md.len(),
+                    });
                 }
             }
-            out.push(InstalledFile { path: rel.clone(), bytes: md.len(), sha256: actual });
+            out.push(InstalledFile {
+                path: rel.clone(),
+                bytes: md.len(),
+                sha256: actual,
+            });
         }
         Ok(out)
     }
@@ -910,7 +994,9 @@ impl ModelManager {
             Ok(i) => i,
             Err(e) => {
                 let remove_err = fs::remove_dir_all(&version_dir).err();
-                let restore_err = displaced.as_ref().and_then(|trash| fs::rename(trash, &version_dir).err());
+                let restore_err = displaced
+                    .as_ref()
+                    .and_then(|trash| fs::rename(trash, &version_dir).err());
                 if remove_err.is_some() || restore_err.is_some() {
                     return Err(ModelError::Io(io::Error::other(format!(
                         "commit failed: {e}; rollback problems: remove={remove_err:?}, restore={restore_err:?}"
@@ -947,7 +1033,10 @@ impl ModelManager {
     }
 
     fn cleanup_empty_model_dir(&self, id: &str) {
-        if !id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_') {
+        if !id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+        {
             return;
         }
         let model_dir = self.paths.models_dir().join(id);
@@ -1063,7 +1152,10 @@ impl ModelManager {
 
     fn with_id(&self, id: &str, err: ModelError) -> ModelError {
         match err {
-            ModelError::Download { message, .. } => ModelError::Download { id: id.to_string(), message },
+            ModelError::Download { message, .. } => ModelError::Download {
+                id: id.to_string(),
+                message,
+            },
             other => other,
         }
     }
@@ -1078,7 +1170,11 @@ impl ModelManager {
         result
     }
 
-    fn install_from_dir_inner(&mut self, id: &str, dir: &Path) -> Result<InstallReport, ModelError> {
+    fn install_from_dir_inner(
+        &mut self,
+        id: &str,
+        dir: &Path,
+    ) -> Result<InstallReport, ModelError> {
         let entry = self.require_entry(id)?.clone();
         if entry.bundled {
             return self.install_inner(id);
@@ -1134,7 +1230,11 @@ impl ModelManager {
             entry
                 .files
                 .iter()
-                .map(|f| InstalledFile { path: f.clone(), bytes: 0, sha256: String::new() })
+                .map(|f| InstalledFile {
+                    path: f.clone(),
+                    bytes: 0,
+                    sha256: String::new(),
+                })
                 .collect()
         } else {
             installed.files.clone()
@@ -1181,11 +1281,18 @@ impl ModelManager {
         if !catalog_hashes.is_empty() {
             for name in &entry.files {
                 if !files.iter().any(|f| &f.path == name) {
-                    problems.push(format!("{name}: required by the catalog but missing from installed.json"));
+                    problems.push(format!(
+                        "{name}: required by the catalog but missing from installed.json"
+                    ));
                 }
             }
         }
-        Ok(VerifyReport { ok: problems.is_empty(), manifest_version: 1, checked_files, problems })
+        Ok(VerifyReport {
+            ok: problems.is_empty(),
+            manifest_version: 1,
+            checked_files,
+            problems,
+        })
     }
 
     /// Remove all installed versions of `id`, its metadata and cached downloads.
@@ -1293,7 +1400,11 @@ fn collect_dir_files(dir: &Path) -> Result<Vec<InstalledFile>, ModelError> {
             .to_string_lossy()
             .replace('\\', "/");
         let md = fs::symlink_metadata(&p)?;
-        out.push(InstalledFile { path: rel, bytes: md.len(), sha256: sha256_file_hex(&p)? });
+        out.push(InstalledFile {
+            path: rel,
+            bytes: md.len(),
+            sha256: sha256_file_hex(&p)?,
+        });
     }
     Ok(out)
 }
@@ -1328,7 +1439,10 @@ fn verify_recorded_dir(dir: &Path, expected: &[InstalledFile]) -> Result<(), Mod
             });
         }
         if e.bytes != 0 && a.bytes != e.bytes {
-            return Err(ModelError::SizeMismatch { expected: e.bytes, actual: a.bytes });
+            return Err(ModelError::SizeMismatch {
+                expected: e.bytes,
+                actual: a.bytes,
+            });
         }
     }
     Ok(())
@@ -1343,7 +1457,7 @@ pub fn extract_zip_secure(
     max_unpacked: u64,
 ) -> Result<(), ModelError> {
     let file = File::open(archive_path)?;
-    let mut archive = zip::ZipArchive::new(file)
+    let mut archive = cyime_archive::Archive::new(file)
         .map_err(|e| ModelError::InvalidManifest(format!("cannot open zip archive: {e}")))?;
     if archive.len() > max_entries {
         return Err(ModelError::InvalidManifest(format!(
@@ -1362,22 +1476,16 @@ pub fn extract_zip_secure(
             validate_zip_dir_name(&name)?;
             continue;
         }
-        if let Some(mode) = entry.unix_mode() {
-            if mode & 0o170000 == 0o120000 {
-                return Err(ModelError::InvalidManifest(format!(
-                    "zip entry '{name}' is a symbolic link"
-                )));
-            }
-        }
-        let safe = entry.enclosed_name().ok_or_else(|| {
-            ModelError::InvalidManifest(format!("zip entry '{name}' escapes the destination"))
-        })?;
-        let rel = safe.to_string_lossy().replace('\\', "/");
+        let rel = name.clone();
         if !safe_relative(&rel) {
-            return Err(ModelError::InvalidManifest(format!("zip entry '{name}' has an unsafe path")));
+            return Err(ModelError::InvalidManifest(format!(
+                "zip entry '{name}' has an unsafe path"
+            )));
         }
         if !seen.insert(rel.clone()) {
-            return Err(ModelError::InvalidManifest(format!("zip entry '{name}' is duplicated")));
+            return Err(ModelError::InvalidManifest(format!(
+                "zip entry '{name}' is duplicated"
+            )));
         }
         let remaining = max_unpacked.saturating_sub(total);
         if entry.size() > remaining {
@@ -1419,10 +1527,16 @@ pub fn extract_zip_secure(
 
 fn validate_zip_dir_name(name: &str) -> Result<(), ModelError> {
     let trimmed = name.trim_end_matches('/');
-    if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.contains('\\')
-        || trimmed.split('/').any(|s| s.is_empty() || s == "." || s == "..")
+    if trimmed.is_empty()
+        || trimmed.starts_with('/')
+        || trimmed.contains('\\')
+        || trimmed
+            .split('/')
+            .any(|s| s.is_empty() || s == "." || s == "..")
     {
-        return Err(ModelError::InvalidManifest(format!("zip directory entry '{name}' is unsafe")));
+        return Err(ModelError::InvalidManifest(format!(
+            "zip directory entry '{name}' is unsafe"
+        )));
     }
     Ok(())
 }
@@ -1434,5 +1548,29 @@ impl std::fmt::Debug for ModelManager {
             .field("offline", &self.offline)
             .field("models", &self.catalog.models.len())
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod archive_tests {
+    use super::*;
+
+    #[test]
+    fn imports_zip_members_and_enforces_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("model.zip");
+        let file = File::create(&archive).unwrap();
+        let contents = b"fixture model data";
+        cyime_archive::write_snapshot(
+            &file,
+            std::iter::once(("model/weights.bin", contents.as_slice())),
+        )
+        .unwrap();
+        let dest = dir.path().join("install");
+        assert!(extract_zip_secure(&archive, &dest, 0, 128).is_err());
+        assert!(extract_zip_secure(&archive, &dest, 1, 2).is_err());
+        assert!(!dest.join("model/weights.bin").exists());
+        extract_zip_secure(&archive, &dest, 1, 128).unwrap();
+        assert_eq!(fs::read(dest.join("model/weights.bin")).unwrap(), contents);
     }
 }

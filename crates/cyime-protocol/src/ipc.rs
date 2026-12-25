@@ -4,8 +4,8 @@
 //! connection instead of trying to negotiate silently.
 
 use crate::{
-    CommandEnvelope, Config, EngineReply, EngineSnapshot, SchemaKind, SpeechEvent,
-    SpeechMode, PROTOCOL_VERSION,
+    CommandEnvelope, Config, EngineReply, EngineSnapshot, SchemaKind, SpeechEvent, SpeechMode,
+    PROTOCOL_VERSION,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -40,7 +40,11 @@ pub struct Hello {
 }
 
 impl Hello {
-    pub fn new(component: &str, version: &str, capabilities: impl IntoIterator<Item = String>) -> Self {
+    pub fn new(
+        component: &str,
+        version: &str,
+        capabilities: impl IntoIterator<Item = String>,
+    ) -> Self {
         Hello {
             protocol_version: PROTOCOL_VERSION,
             component: component.to_string(),
@@ -96,10 +100,7 @@ pub fn write_frame<W: Write, T: Serialize>(w: &mut W, msg: &T) -> Result<(), Fra
 
 /// Reads one raw frame payload, enforcing `max_bytes`. Returns `Ok(None)` on a clean EOF before
 /// any byte of the length prefix.
-pub fn read_raw_frame<R: Read>(
-    r: &mut R,
-    max_bytes: usize,
-) -> Result<Option<Vec<u8>>, FrameError> {
+pub fn read_raw_frame<R: Read>(r: &mut R, max_bytes: usize) -> Result<Option<Vec<u8>>, FrameError> {
     let mut len_buf = [0u8; 4];
     let mut filled = 0;
     while filled < len_buf.len() {
@@ -134,11 +135,17 @@ pub fn read_frame<R: Read, T: DeserializeOwned>(r: &mut R) -> Result<Option<T>, 
 }
 
 /// Client-side handshake helper: send `hello`, read `welcome`, verify acceptance + version.
-pub fn client_handshake<S: Read + Write>(stream: &mut S, hello: &Hello) -> Result<Welcome, FrameError> {
+pub fn client_handshake<S: Read + Write>(
+    stream: &mut S,
+    hello: &Hello,
+) -> Result<Welcome, FrameError> {
     write_frame(stream, hello)?;
     let welcome: Option<Welcome> = read_frame(stream)?;
     let welcome = welcome.ok_or_else(|| {
-        FrameError::Io(io::Error::new(io::ErrorKind::UnexpectedEof, "peer closed during handshake"))
+        FrameError::Io(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "peer closed during handshake",
+        ))
     })?;
     if !welcome.accepted || welcome.protocol_version != PROTOCOL_VERSION {
         return Err(FrameError::VersionMismatch {
@@ -330,6 +337,8 @@ pub struct RestoreReport {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DictationStartResult {
+    #[serde(default)]
+    pub max_seconds: u32,
     pub session_id: u64,
     pub sample_rate: u32,
     pub channels: u16,
@@ -346,33 +355,69 @@ pub enum ControlRequest {
     Ping,
     GetCapabilities,
     GetConfig,
-    SetConfig { config: Config },
-    PatchConfig { patch: serde_json::Value },
+    SetConfig {
+        config: Config,
+    },
+    PatchConfig {
+        patch: serde_json::Value,
+    },
     ListSchemas,
-    SetSchema { schema: String },
+    SetSchema {
+        schema: String,
+    },
     GetStats,
     GetSnapshot,
-    SendCommand { envelope: CommandEnvelope },
+    SendCommand {
+        envelope: CommandEnvelope,
+    },
     Deactivate,
     ReloadConfig,
-    BackupCreate { scope: BackupScope, dest: Option<String> },
-    BackupVerify { path: String },
-    BackupRestore { path: String, dry_run: bool },
-    DictationStart { mode: SpeechMode, language: Option<String> },
-    DictationChunk { session_id: u64, pcm_s16le_b64: String },
-    DictationStop { session_id: u64 },
-    DictationCancel { session_id: u64 },
-    DictationPoll { session_id: u64 },
+    BackupCreate {
+        scope: BackupScope,
+        dest: Option<String>,
+    },
+    BackupVerify {
+        path: String,
+    },
+    BackupRestore {
+        path: String,
+        dry_run: bool,
+    },
+    DictationStart {
+        mode: SpeechMode,
+        language: Option<String>,
+    },
+    DictationChunk {
+        session_id: u64,
+        pcm_s16le_b64: String,
+    },
+    DictationStop {
+        session_id: u64,
+    },
+    DictationCancel {
+        session_id: u64,
+    },
+    DictationPoll {
+        session_id: u64,
+    },
     Shutdown,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ControlSuccess {
-    Pong { version: String, protocol_version: u32, rime_ready: bool, uptime_ms: u64 },
+    Pong {
+        version: String,
+        protocol_version: u32,
+        rime_ready: bool,
+        uptime_ms: u64,
+    },
     Capabilities(CapabilityReport),
     Config(Config),
-    Schemas { active: String, schemas: Vec<SchemaInfo> },
+    Schemas {
+        active: String,
+        schemas: Vec<SchemaInfo>,
+    },
     Stats(Stats),
     Snapshot(EngineSnapshot),
     Reply(EngineReply),
@@ -380,7 +425,9 @@ pub enum ControlSuccess {
     Verify(VerifyReport),
     Restore(RestoreReport),
     DictationStarted(DictationStartResult),
-    DictationEvents { events: Vec<SpeechEvent> },
+    DictationEvents {
+        events: Vec<SpeechEvent>,
+    },
     Ack,
 }
 

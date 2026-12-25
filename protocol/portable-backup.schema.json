@@ -52,14 +52,6 @@
       "type": "object",
       "description": "取代 TOML 文本的包装，或任意可转为 TOML 表的设置对象。"
     },
-    "tomlWrapper": {
-      "type": "object",
-      "required": ["format", "toml"],
-      "properties": {
-        "format": { "enum": ["cyime-linux-settings-v1"] },
-        "toml": { "type": "string" }
-      }
-    },
     "legacySection": {
       "type": "object",
       "additionalProperties": true,

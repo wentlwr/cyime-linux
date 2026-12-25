@@ -2,10 +2,11 @@
 # CyIME 安装布局校验脚本（离线，不联网）。
 #
 # 用法：
-#   packaging/check-layout.sh [--source] [--list] [--root DIR] [DESTDIR]
+#   packaging/check-layout.sh [--source] [--list | --list-data] [--root DIR] [DESTDIR]
 #
 #   --source       校验源码仓库内应存在的文件（data/themes、packaging/* 等）
 #   --list         仅打印期望的文件清单（每行一个）
+#   --list-data    仅打印安装资源清单（相对 data/）
 #   --root DIR     安装根目录/暂存目录（等价于 DESTDIR；默认 $DESTDIR 或 /）
 #   CYIME_PREFIX   安装前缀（默认 /usr）
 #   CYIME_LIBDIR   库目录（相对前缀或绝对路径；未设置时自动尝试
@@ -24,13 +25,14 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --source) MODE="source" ;;
         --list) LIST_ONLY=1 ;;
+        --list-data) MODE="data" ;;
         --root)
             [ $# -ge 2 ] || { echo "check-layout: --root 需要一个目录参数" >&2; exit 2; }
             ROOT="$2"
             shift
             ;;
         -h|--help)
-            sed -n '2,16p' "$0"
+            sed -n '2,17p' "$0"
             exit 0
             ;;
         -*)
@@ -69,24 +71,46 @@ report() {
     fi
 }
 
+# 统一列出当前版本的内置资源，避免安装本地缓存或旧模型目录。
+runtime_data=(
+    "models/catalog.json"
+    "models/speech-vinput-xasr/v1/bpe.model"
+    "models/speech-vinput-xasr/v1/bpe.vocab"
+    "models/speech-vinput-xasr/v1/decoder-epoch-99-avg-1.onnx"
+    "models/speech-vinput-xasr/v1/encoder-epoch-99-avg-1.int8.onnx"
+    "models/speech-vinput-xasr/v1/joiner-epoch-99-avg-1.int8.onnx"
+    "models/speech-vinput-xasr/v1/tokens.txt"
+    "models/speech-vinput-xasr/v1/vinput-model.json"
+    "themes/index.json"
+    "themes/aurora.json"
+    "themes/paper.json"
+    "themes/midnight.json"
+)
+if [ "$MODE" = data ]; then
+    printf '%s\n' "${runtime_data[@]}"
+    exit 0
+fi
+
 check_source() {
     local files=(
         "Cargo.toml"
+        "Cargo.lock"
+        "rust-toolchain.toml"
+        "LICENSE"
+        "NOTICE.md"
+        "README.md"
+        "docs/settings-map.json"
+        "crates/cyime-core/resources/aux_flypy.tsv"
+        "crates/cyime-core/resources/english_words.txt"
+        "crates/cyime-core/resources/pinyin_dict.tsv"
+        "crates/cyime-core/resources/wubi86_dict.tsv"
+        "${runtime_data[@]/#/data/}"
+        "addon/fcitx5-cyime-ui/wayland_window_tracker.cpp"
+        "addon/fcitx5-cyime-ui/wayland_window_tracker.h"
+        "addon/fcitx5-cyime-ui/protocols/plasma-window-management.xml"
+        "third_party/sherpa-onnx/lib/libsherpa-onnx-c-api.so"
+        "third_party/sherpa-onnx/lib/libonnxruntime.so"
         "crates/cyime-core/resources/symbols.tsv"
-        "data/models/catalog.json"
-        "data/models/speech-vinput-xasr/v1/bpe.model"
-        "data/models/speech-vinput-xasr/v1/bpe.vocab"
-        "data/models/speech-vinput-xasr/v1/decoder-epoch-99-avg-1.onnx"
-        "data/models/speech-vinput-xasr/v1/encoder-epoch-99-avg-1.int8.onnx"
-        "data/models/speech-vinput-xasr/v1/joiner-epoch-99-avg-1.int8.onnx"
-        "data/models/speech-vinput-xasr/v1/tokens.txt"
-        "data/models/speech-vinput-xasr/v1/vinput-model.json"
-        "data/themes/index.json"
-        "data/themes/aurora.json"
-        "data/themes/paper.json"
-        "data/themes/midnight.json"
-        "data/themes/README.md"
-        "packaging/README.md"
         "packaging/check-layout.sh"
         "packaging/fcitx5/cyime.conf"
         "packaging/fcitx5/cyime-ui.conf"
@@ -149,22 +173,12 @@ check_install() {
 
     local files=(
         "${PREFIX%/}/bin/cyime"
+        "${runtime_data[@]/#/${PREFIX%/}/share/cyime/}"
+        "${PREFIX%/}/lib/cyime/libsherpa-onnx-c-api.so"
+        "${PREFIX%/}/lib/cyime/libonnxruntime.so"
         "${PREFIX%/}/bin/cyime-control-center"
         "${PREFIX%/}/${rel}/libcyime.so"
         "${PREFIX%/}/${rel}/libcyime-ui.so"
-        "${PREFIX%/}/share/cyime/themes/index.json"
-        "${PREFIX%/}/share/cyime/themes/aurora.json"
-        "${PREFIX%/}/share/cyime/themes/paper.json"
-        "${PREFIX%/}/share/cyime/themes/midnight.json"
-        "${PREFIX%/}/share/cyime/themes/README.md"
-        "${PREFIX%/}/share/cyime/models/catalog.json"
-        "${PREFIX%/}/share/cyime/models/speech-vinput-xasr/v1/bpe.model"
-        "${PREFIX%/}/share/cyime/models/speech-vinput-xasr/v1/bpe.vocab"
-        "${PREFIX%/}/share/cyime/models/speech-vinput-xasr/v1/decoder-epoch-99-avg-1.onnx"
-        "${PREFIX%/}/share/cyime/models/speech-vinput-xasr/v1/encoder-epoch-99-avg-1.int8.onnx"
-        "${PREFIX%/}/share/cyime/models/speech-vinput-xasr/v1/joiner-epoch-99-avg-1.int8.onnx"
-        "${PREFIX%/}/share/cyime/models/speech-vinput-xasr/v1/tokens.txt"
-        "${PREFIX%/}/share/cyime/models/speech-vinput-xasr/v1/vinput-model.json"
         "${PREFIX%/}/share/fcitx5/addon/cyime.conf"
         "${PREFIX%/}/share/fcitx5/addon/cyime-ui.conf"
         "${PREFIX%/}/share/fcitx5/inputmethod/cyime.conf"

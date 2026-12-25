@@ -1,0 +1,9 @@
+[package]
+name = "cyime-archive"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Restricted file-by-file ZIP I/O for CyIME backups and model packages"
+
+[build-dependencies]
+cc.workspace = true

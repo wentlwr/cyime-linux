@@ -135,6 +135,7 @@ Snapshot parseSnapshot(json_object *snap) {
     out.simplified_chinese = getBool(snap, "simplified_chinese", false);
     out.emoji_enabled = getBool(snap, "emoji_enabled", false);
     out.composing = getBool(snap, "composing", false);
+    out.editing = json_object_is_type(getField(snap, "sentence_editor"), json_type_object);
     out.input_code = strOrThrow(snap, "input_code");
 
     if (json_object *pre = getField(snap, "preedit")) {

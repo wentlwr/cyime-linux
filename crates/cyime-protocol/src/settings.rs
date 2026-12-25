@@ -13,6 +13,20 @@ pub const DEFAULT_PAGE_SIZE: usize = 6;
 fn default_page_size() -> usize {
     DEFAULT_PAGE_SIZE
 }
+/// Built-in schema identifiers, including accepted historical aliases.
+pub fn canonical_schema(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "rime_ice" | "luna_pinyin" => "rime_ice",
+        "double_pinyin_flypy" => "double_pinyin_flypy",
+        "double_pinyin" | "double_pinyin_ziranma" | "double_pinyin_natural" => "double_pinyin",
+        "double_pinyin_ms" | "double_pinyin_mspy" | "double_pinyin_microsoft" => "double_pinyin_ms",
+        "double_pinyin_ziguang" => "double_pinyin_ziguang",
+        "double_pinyin_abc" | "double_pinyin_znabc" => "double_pinyin_abc",
+        "wubi86" | "wubi" => "wubi86",
+        _ => return None,
+    })
+}
+
 fn default_schema() -> String {
     "rime_ice".into()
 }
@@ -113,9 +127,7 @@ impl Config {
         {
             return Err("appearance font sizes must be finite and within 6..=96".into());
         }
-        if !self.appearance.opacity.is_finite()
-            || !(0.0..=1.0).contains(&self.appearance.opacity)
-        {
+        if !self.appearance.opacity.is_finite() || !(0.0..=1.0).contains(&self.appearance.opacity) {
             return Err("appearance.opacity must be finite and within 0.0..=1.0".into());
         }
         if self.appearance.corner_radius > 64 {
@@ -127,12 +139,12 @@ impl Config {
         if self.engine.max_sentence_length == 0 || self.engine.max_sentence_length > 128 {
             return Err("engine.max_sentence_length must be within 1..=128".into());
         }
-        if !(8000..=48000).contains(&self.speech.sample_rate)
-            || !(1..=2).contains(&self.speech.channels)
+        if self.speech.sample_rate != crate::AUDIO_SAMPLE_RATE
+            || self.speech.channels != crate::AUDIO_CHANNELS
             || self.speech.max_seconds == 0
             || self.speech.max_seconds > 600
         {
-            return Err("speech sample_rate/channels/max_seconds out of range".into());
+            return Err("speech requires 16000 Hz mono and max_seconds within 1..=600".into());
         }
         if self.assistant.timeout_ms == 0
             || self.assistant.timeout_ms > 600_000
@@ -142,8 +154,8 @@ impl Config {
         {
             return Err("assistant timeout_ms/max_tokens/temperature_milli out of range".into());
         }
-        if self.schema.trim().is_empty() {
-            return Err("schema must not be empty".into());
+        if canonical_schema(&self.schema).is_none() {
+            return Err(format!("unknown schema: {}", self.schema));
         }
         if let Some(trigger) = self.keymap.voice_trigger.as_deref() {
             if trigger.is_empty() {
@@ -172,8 +184,7 @@ impl Config {
         if !self.appearance.candidate_font_size.is_finite() {
             self.appearance.candidate_font_size = 20.0;
         }
-        self.appearance.candidate_font_size =
-            self.appearance.candidate_font_size.clamp(6.0, 96.0);
+        self.appearance.candidate_font_size = self.appearance.candidate_font_size.clamp(6.0, 96.0);
         if !self.appearance.opacity.is_finite() {
             self.appearance.opacity = 0.97;
         }
@@ -181,10 +192,10 @@ impl Config {
         self.appearance.corner_radius = self.appearance.corner_radius.min(64);
         self.engine.max_candidates = self.engine.max_candidates.clamp(1, 1000);
         self.engine.max_sentence_length = self.engine.max_sentence_length.clamp(1, 128);
-        if !(8000..=48000).contains(&self.speech.sample_rate) {
+        if self.speech.sample_rate != crate::AUDIO_SAMPLE_RATE {
             self.speech.sample_rate = 16000;
         }
-        if !(1..=2).contains(&self.speech.channels) {
+        if self.speech.channels != crate::AUDIO_CHANNELS {
             self.speech.channels = 1;
         }
         if self.speech.max_seconds == 0 || self.speech.max_seconds > 600 {
@@ -197,7 +208,7 @@ impl Config {
             self.assistant.max_tokens = 512;
         }
         self.assistant.temperature_milli = self.assistant.temperature_milli.min(2000);
-        if self.schema.trim().is_empty() {
+        if canonical_schema(&self.schema).is_none() {
             self.schema = default_schema();
         }
     }
@@ -225,8 +236,20 @@ impl Default for KeymapConfig {
             voice_trigger: None,
             voice_trigger_mode: VoiceTriggerMode::Hold,
             previous_page: vec!["minus".into(), "Up".into(), "Page_Up".into()],
-            next_page: vec!["equal".into(), "plus".into(), "Down".into(), "Page_Down".into()],
-            select_candidate: vec!["1".into(), "2".into(), "3".into(), "4".into(), "5".into(), "6".into()],
+            next_page: vec![
+                "equal".into(),
+                "plus".into(),
+                "Down".into(),
+                "Page_Down".into(),
+            ],
+            select_candidate: vec![
+                "1".into(),
+                "2".into(),
+                "3".into(),
+                "4".into(),
+                "5".into(),
+                "6".into(),
+            ],
             forget_candidate: vec!["shift+Delete".into()],
             toggle_sentence_editor: vec!["ctrl+Return".into()],
             passthrough: Vec::new(),
@@ -314,7 +337,9 @@ impl KeymapConfigPatch {
 /// (modifiers, key code). Modifier tokens: ctrl, shift, alt, super/meta, lock.
 pub fn parse_key_spec(spec: &str) -> Result<(crate::Modifiers, crate::KeyCode), String> {
     let parts: Vec<&str> = spec.split('+').collect();
-    let (last, mods) = parts.split_last().ok_or_else(|| "empty key spec".to_string())?;
+    let (last, mods) = parts
+        .split_last()
+        .ok_or_else(|| "empty key spec".to_string())?;
     if last.is_empty() {
         return Err(format!("empty key in spec: {spec}"));
     }
@@ -328,7 +353,9 @@ pub fn parse_key_spec(spec: &str) -> Result<(crate::Modifiers, crate::KeyCode), 
             _ => return Err(format!("unknown key in spec: {spec}")),
         }
     };
-    if key == crate::KeyCode::Named(crate::NamedKey::Equal) && mods.contains(crate::Modifiers::SHIFT) {
+    if key == crate::KeyCode::Named(crate::NamedKey::Equal)
+        && mods.contains(crate::Modifiers::SHIFT)
+    {
         mods = crate::Modifiers(mods.0 & !crate::Modifiers::SHIFT.0);
         key = crate::KeyCode::Named(crate::NamedKey::Plus);
     }
@@ -556,7 +583,6 @@ impl Default for AssistantConfig {
 #[serde(default)]
 pub struct BackupConfig {
     pub dir: String,
-    pub include_models: bool,
     pub include_rime_user: bool,
     pub include_settings: bool,
     pub include_speech_config: bool,
@@ -566,11 +592,9 @@ impl Default for BackupConfig {
     fn default() -> Self {
         BackupConfig {
             dir: "~/.local/share/cyime/backups".into(),
-            include_models: false,
             include_rime_user: true,
             include_settings: true,
             include_speech_config: true,
         }
     }
 }
-

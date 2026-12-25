@@ -5,16 +5,16 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::time::Instant;
 
 use cyime_backup::{BackupManager, ConflictMode};
 use cyime_config::ConfigStore;
 use cyime_core::Engine;
 use cyime_ipc::ControlHandler;
-use cyime_media_speech::{AsrBackend, BackendError, FixtureBackend, SessionConfig, SpeechWorker};
 #[cfg(feature = "sherpa")]
 use cyime_media_speech::SherpaBackend;
+use cyime_media_speech::{AsrBackend, BackendError, FixtureBackend, SessionConfig, SpeechWorker};
 use cyime_models::{
     HttpDownloader, LocalFileDownloader, ModelCatalog, ModelCategory, ModelManager,
 };
@@ -42,18 +42,18 @@ pub fn model_resource_roots(paths: &XdgPaths) -> Vec<PathBuf> {
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            for up in [
-                "../share/cyime/models",
-                "../../data/models",
-                "../../../data/models",
-                "../../../../data/models",
-            ] {
-                push(dir.join(up));
+            push(dir.join("../share/cyime/models"));
+            if option_env!("CYIME_PACKAGED").is_none() {
+                for up in ["../../data/models", "../../../data/models", "../../../../data/models"] {
+                    push(dir.join(up));
+                }
             }
         }
     }
-    push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/models"));
-    push(PathBuf::from("data/models"));
+    if option_env!("CYIME_PACKAGED").is_none() {
+        push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/models"));
+        push(PathBuf::from("data/models"));
+    }
     push(paths.system_models_dir());
     push(paths.models_dir());
     roots
@@ -184,7 +184,10 @@ impl AsrBackend for HostSpeechBackend {
 }
 
 /// Select the speech backend for this process (sherpa by default when compiled in).
-pub(crate) fn select_speech_backend(force_fixture: bool, fixture_text: Option<&str>) -> HostSpeechBackend {
+pub(crate) fn select_speech_backend(
+    force_fixture: bool,
+    fixture_text: Option<&str>,
+) -> HostSpeechBackend {
     let fixture_selected = force_fixture
         || fixture_text.is_some()
         || std::env::var("CYIME_SPEECH_BACKEND")
@@ -316,13 +319,49 @@ fn find_speech_model_in(base: &Path) -> Option<PathBuf> {
     candidates.pop()
 }
 
+type Worker = SpeechWorker<HostSpeechBackend>;
+type LoadJob = (SpeechModelConfig, mpsc::Sender<Worker>);
+
+/// One loader per host. Drop the previous reply channel on cancellation or
+/// reconfiguration, so a late model can never become the current recognizer.
+#[derive(Default)]
+struct ModelLoader {
+    jobs: Option<mpsc::Sender<LoadJob>>,
+    pending: Option<mpsc::Receiver<Worker>>,
+}
+
+impl ModelLoader {
+    fn load(&mut self, config: SpeechModelConfig) {
+        let jobs = self.jobs.get_or_insert_with(|| {
+            let (tx, rx) = mpsc::channel::<LoadJob>();
+            std::thread::spawn(move || {
+                while let Ok(mut job) = rx.recv() {
+                    // Coalesce rapid model changes while a load was in flight.
+                    for newer in rx.try_iter() {
+                        job = newer;
+                    }
+                    let (cfg, reply) = job;
+                    let mut worker = SpeechWorker::new(select_speech_backend(false, None));
+                    worker.handle(SpeechRequest::LoadModel(cfg));
+                    let _ = reply.send(worker);
+                }
+            });
+            tx
+        });
+        let (tx, rx) = mpsc::channel();
+        let _ = jobs.send((config, tx));
+        self.pending = Some(rx);
+    }
+}
+
 /// Process-local control handler.
 pub struct EngineHost {
     paths: XdgPaths,
     config_store: ConfigStore,
     engine: Engine,
     backup: BackupManager,
-    speech: SpeechWorker<HostSpeechBackend>,
+    speech: Worker,
+    loader: ModelLoader,
     next_session: u64,
     active_sessions: HashSet<u64>,
     session_events: HashMap<u64, Vec<SpeechEvent>>,
@@ -350,9 +389,11 @@ impl EngineHost {
                 eprintln!("warning: failed to persist migrated config: {e}");
             }
         }
-        let engine = Engine::with_dicts(config);
+        let engine = Engine::with_paths(config, &paths);
         let backup = BackupManager::new(paths.clone());
-        let fixture_text = std::env::var("CYIME_FIXTURE_TEXT").ok().filter(|t| !t.is_empty());
+        let fixture_text = std::env::var("CYIME_FIXTURE_TEXT")
+            .ok()
+            .filter(|t| !t.is_empty());
         let backend = select_speech_backend(force_fixture, fixture_text.as_deref());
         Self {
             paths,
@@ -360,6 +401,7 @@ impl EngineHost {
             engine,
             backup,
             speech: SpeechWorker::new(backend),
+            loader: ModelLoader::default(),
             next_session: 1,
             active_sessions: HashSet::new(),
             session_events: HashMap::new(),
@@ -393,55 +435,100 @@ impl EngineHost {
         resolve_speech_model_dir(&self.paths, &self.engine.config().speech).is_some()
     }
 
-    /// Load the configured speech model ahead of the first dictation so a cold
-    /// model load does not delay the start of the audio session.
+    /// Never perform native model loading while holding the IPC handler lock.
     pub fn prewarm_speech(&mut self) {
-        let cfg = self.engine.config().speech.clone();
-        if !cfg.enabled || self.speech.model_loaded() {
+        let cfg = &self.engine.config().speech;
+        if !cfg.enabled || self.speech.model_loaded() || self.loader.pending.is_some() {
             return;
         }
-        let Some(model_dir) = resolve_speech_model_dir(&self.paths, &cfg) else {
-            return;
-        };
-        let _ = self.speech.handle(SpeechRequest::LoadModel(SpeechModelConfig {
-            model_dir: model_dir.display().to_string(),
+        let model = SpeechModelConfig {
+            model_dir: resolve_speech_model_dir(&self.paths, cfg)
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| cfg.model_dir.clone()),
             language: cfg.language.clone(),
             punctuation: cfg.punctuation,
             vad: cfg.vad,
-        }));
+        };
+        if matches!(self.speech.backend(), HostSpeechBackend::Fixture(_)) {
+            self.speech.handle(SpeechRequest::LoadModel(model));
+        } else {
+            self.loader.load(model);
+        }
     }
 
-    fn apply_config(&mut self, config: Config) {
-        let new_model_dir = resolve_speech_model_dir(&self.paths, &config.speech)
-            .map(|p| p.display().to_string());
-        let mut reload_speech = !config.speech.enabled;
-        if let Some(loaded) = self.speech.model_config().cloned() {
-            let path_changed = match new_model_dir.as_deref() {
-                Some(dir) => loaded.model_dir != dir,
-                None => true,
-            };
-            let options_changed = loaded.language != config.speech.language
-                || loaded.punctuation != config.speech.punctuation
-                || loaded.vad != config.speech.vad;
-            reload_speech = reload_speech || path_changed || options_changed;
-        }
-        let had_speech_model = self.speech.model_loaded();
-        let was_enabled = self.engine.config().speech.enabled;
-        let speech_enabled = config.speech.enabled;
-        self.engine.update_config(config);
-        if reload_speech && self.speech.model_loaded() {
-            let events = self.speech.handle(SpeechRequest::UnloadModel);
-            for event in events {
-                if let SpeechEvent::SessionState { session_id, .. } = event {
-                    self.session_events.entry(session_id).or_default().push(event);
-                    self.active_sessions.remove(&session_id);
+    fn ensure_speech_ready(&mut self) -> Result<(), ControlResponse> {
+        self.prewarm_speech();
+        if let Some(rx) = self.loader.pending.take() {
+            match rx.try_recv() {
+                Ok(worker) => self.speech = worker,
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.loader.pending = Some(rx);
+                    return Err(Self::err(ControlStatus::Busy, "speech_model_loading"));
                 }
+                Err(mpsc::TryRecvError::Disconnected) => self.loader.jobs = None,
             }
         }
-        let toggled_on = speech_enabled && !was_enabled;
-        if toggled_on || (reload_speech && had_speech_model) {
-            self.prewarm_speech();
+        if !self.speech.model_loaded() {
+            return Err(Self::err(
+                ControlStatus::InternalError,
+                "speech_model_load_failed",
+            ));
         }
+        Ok(())
+    }
+
+    fn sync_speech(&mut self, previous: &SpeechConfig) {
+        let cfg = &self.engine.config().speech;
+        if previous == cfg {
+            return;
+        }
+        let reload = !cfg.enabled
+            || cfg.model_dir != previous.model_dir
+            || cfg.language != previous.language
+            || cfg.punctuation != previous.punctuation
+            || cfg.vad != previous.vad;
+        if let Some(session_id) = self.speech.active_session_id() {
+            let events = self.speech.handle(SpeechRequest::Cancel { session_id });
+            self.session_events.insert(session_id, events);
+            self.active_sessions.remove(&session_id);
+        }
+        if reload {
+            self.loader.pending = None;
+            if self.speech.model_loaded() {
+                self.speech.handle(SpeechRequest::UnloadModel);
+            }
+        }
+        self.prewarm_speech();
+    }
+
+    fn apply_config(&mut self, config: Config, save: bool) -> ControlResponse {
+        let previous = self.engine.config().clone();
+        if let Err(e) = Self::update_engine(&mut self.engine, &config) {
+            return Self::err(ControlStatus::InvalidRequest, e.to_string());
+        }
+        if save {
+            if let Err(e) = self.config_store.save(&config) {
+                self.engine.update_config(previous);
+                return Self::err(ControlStatus::InternalError, format!("save config: {e}"));
+            }
+        }
+        self.sync_speech(&previous.speech);
+        Self::ok(ControlSuccess::Config(config))
+    }
+
+    fn update_engine(
+        engine: &mut Engine,
+        config: &Config,
+    ) -> Result<(), cyime_config::ConfigError> {
+        config
+            .validate()
+            .map_err(cyime_config::ConfigError::Validation)?;
+        if !engine.update_config(config.clone()).accepted {
+            return Err(cyime_config::ConfigError::Validation(
+                "engine rejected configuration".into(),
+            ));
+        }
+        Ok(())
     }
 
     fn capability_report(&self) -> CapabilityReport {
@@ -453,15 +540,15 @@ impl EngineHost {
         ];
         report.schemas = self.engine.schemas();
         report.excluded_features = vec![
-            "t9".into(), // audit-allow: excluded feature report
-            "glide".into(), // audit-allow: excluded feature report
-            "ocr".into(), // audit-allow: excluded feature report
-            "handwriting".into(), // audit-allow: excluded feature report
+            "t9".into(),                  // audit-allow: excluded feature report
+            "glide".into(),               // audit-allow: excluded feature report
+            "ocr".into(),                 // audit-allow: excluded feature report
+            "handwriting".into(),         // audit-allow: excluded feature report
             "speaker_diarization".into(), // audit-allow: excluded feature report
-            "caption".into(), // audit-allow: excluded feature report
-            "soft_keyboard".into(), // audit-allow: excluded feature report
-            "cloud_sync".into(), // audit-allow: excluded feature report
-            "sms_verification".into(), // audit-allow: excluded feature report
+            "caption".into(),             // audit-allow: excluded feature report
+            "soft_keyboard".into(),       // audit-allow: excluded feature report
+            "cloud_sync".into(),          // audit-allow: excluded feature report
+            "sms_verification".into(),    // audit-allow: excluded feature report
         ];
         report.rime_ready = self.rime_ready();
         report.speech_ready = self.speech_model_present();
@@ -484,13 +571,19 @@ impl EngineHost {
         }
     }
 
-    fn take_speech_events(&mut self, session_id: u64, events: Vec<SpeechEvent>) -> Vec<SpeechEvent> {
+    fn take_speech_events(
+        &mut self,
+        session_id: u64,
+        events: Vec<SpeechEvent>,
+    ) -> Vec<SpeechEvent> {
         let mut out = self.session_events.remove(&session_id).unwrap_or_default();
         out.extend(events);
         let finished = out.iter().any(|e| match e {
             SpeechEvent::SessionState { state, .. } => matches!(
                 state,
-                SpeechSessionState::Finished | SpeechSessionState::Cancelled | SpeechSessionState::Failed
+                SpeechSessionState::Finished
+                    | SpeechSessionState::Cancelled
+                    | SpeechSessionState::Failed
             ),
             SpeechEvent::Error { .. } => false,
             _ => false,
@@ -499,11 +592,6 @@ impl EngineHost {
             self.active_sessions.remove(&session_id);
         }
         out
-    }
-
-    fn default_backup_path(&self, ext: &str) -> PathBuf {
-        let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
-        self.paths.backups_dir().join(format!("cyime-backup-{stamp}.{ext}"))
     }
 
     fn ok(payload: ControlSuccess) -> ControlResponse {
@@ -530,18 +618,7 @@ impl ControlHandler for EngineHost {
             ControlRequest::GetConfig => {
                 Self::ok(ControlSuccess::Config(self.engine.config().clone()))
             }
-            ControlRequest::SetConfig { config } => {
-                let mut config = config;
-                config.sanitize();
-                if let Err(e) = config.validate() {
-                    return Self::err(ControlStatus::InvalidRequest, format!("invalid config: {e}"));
-                }
-                if let Err(e) = self.config_store.save(&config) {
-                    return Self::err(ControlStatus::InternalError, format!("save config: {e}"));
-                }
-                self.apply_config(config.clone());
-                Self::ok(ControlSuccess::Config(config))
-            }
+            ControlRequest::SetConfig { config } => self.apply_config(config, true),
             ControlRequest::PatchConfig { patch } => {
                 let map: BTreeMap<String, Value> = match serde_json::from_value(patch) {
                     Ok(m) => m,
@@ -552,12 +629,21 @@ impl ControlHandler for EngineHost {
                         )
                     }
                 };
-                match self.config_store.patch(&map) {
+                let previous = self.engine.config().clone();
+                match self
+                    .config_store
+                    .patch_checked(&map, |next| Self::update_engine(&mut self.engine, next))
+                {
                     Ok(config) => {
-                        self.apply_config(config.clone());
+                        self.sync_speech(&previous.speech);
                         Self::ok(ControlSuccess::Config(config))
                     }
-                    Err(e) => Self::err(ControlStatus::InvalidRequest, e.to_string()),
+                    Err(e) => {
+                        if self.engine.config() != &previous {
+                            self.engine.update_config(previous);
+                        }
+                        Self::err(ControlStatus::InvalidRequest, e.to_string())
+                    }
                 }
             }
             ControlRequest::ListSchemas => {
@@ -577,7 +663,10 @@ impl ControlHandler for EngineHost {
                             if active != previous {
                                 let _ = self.engine.set_schema(&previous);
                             }
-                            return Self::err(ControlStatus::InternalError, format!("save config: {e}"));
+                            return Self::err(
+                                ControlStatus::InternalError,
+                                format!("save config: {e}"),
+                            );
                         }
                         Self::ok(ControlSuccess::Schemas {
                             active,
@@ -592,7 +681,9 @@ impl ControlHandler for EngineHost {
                 stats.uptime_ms = self.uptime_ms();
                 Self::ok(ControlSuccess::Stats(stats))
             }
-            ControlRequest::GetSnapshot => Self::ok(ControlSuccess::Snapshot(self.engine.snapshot())),
+            ControlRequest::GetSnapshot => {
+                Self::ok(ControlSuccess::Snapshot(self.engine.snapshot()))
+            }
             ControlRequest::SendCommand { envelope } => {
                 let reply = self.engine.apply(envelope);
                 Self::ok(ControlSuccess::Reply(reply))
@@ -603,18 +694,16 @@ impl ControlHandler for EngineHost {
             }
             ControlRequest::ReloadConfig => {
                 let config = self.config_store.load();
-                self.apply_config(config.clone());
-                Self::ok(ControlSuccess::Config(config))
+                self.apply_config(config, false)
             }
             ControlRequest::BackupCreate { scope, dest } => {
-                let path = match dest {
-                    Some(d) if !d.is_empty() => PathBuf::from(d),
-                    _ => self.default_backup_path("zip"),
+                let path = dest.filter(|d| !d.is_empty()).map(PathBuf::from);
+                let scope = if scope == BackupScope::All {
+                    None
+                } else {
+                    Some(scope)
                 };
-                if let Some(parent) = path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                match self.backup.create_full(scope, &path) {
+                match self.backup.create(false, scope, path) {
                     Ok(report) => Self::ok(ControlSuccess::Backup(report)),
                     Err(e) => Self::err(ControlStatus::InternalError, e.to_string()),
                 }
@@ -625,21 +714,32 @@ impl ControlHandler for EngineHost {
                     Err(e) => Self::err(ControlStatus::InvalidRequest, e.to_string()),
                 }
             }
-            ControlRequest::BackupRestore { path, dry_run } => match self.backup.restore(
-                std::path::Path::new(&path),
-                dry_run,
-                ConflictMode::Merge,
-            ) {
-                Ok(report) => {
-                    if !dry_run {
-                        let config = self.config_store.load();
-                        self.apply_config(config);
+            ControlRequest::BackupRestore { path, dry_run } => {
+                match self
+                    .backup
+                    .restore(std::path::Path::new(&path), dry_run, ConflictMode::Merge)
+                {
+                    Ok(report) => {
+                        if !dry_run {
+                            let config = self.config_store.load();
+                            if let err @ ControlResponse::Err(_) = self.apply_config(config, false)
+                            {
+                                return err;
+                            }
+                        }
+                        Self::ok(ControlSuccess::Restore(report))
                     }
-                    Self::ok(ControlSuccess::Restore(report))
+                    Err(e) => Self::err(ControlStatus::InvalidRequest, e.to_string()),
                 }
-                Err(e) => Self::err(ControlStatus::InvalidRequest, e.to_string()),
-            },
+            }
             ControlRequest::DictationStart { mode, language } => {
+                let cfg = self.engine.config().speech.clone();
+                if !cfg.enabled {
+                    return Self::err(ControlStatus::Unsupported, "speech_disabled");
+                }
+                if let Err(err) = self.ensure_speech_ready() {
+                    return err;
+                }
                 const MAX_TRACKED_SESSIONS: usize = 64;
                 if self.session_events.len() >= MAX_TRACKED_SESSIONS {
                     let active = &self.active_sessions;
@@ -656,45 +756,53 @@ impl ControlHandler for EngineHost {
                     }
                 }
                 if let Some(previous) = self.speech.active_session_id() {
-                    let events = self.speech.handle(SpeechRequest::Cancel { session_id: previous });
+                    let events = self.speech.handle(SpeechRequest::Cancel {
+                        session_id: previous,
+                    });
                     self.queue_speech_events(previous, events);
                     self.active_sessions.remove(&previous);
                 }
-                let cfg = self.engine.config().speech.clone();
                 let session_id = self.next_session;
                 self.next_session += 1;
-                let mut events = Vec::new();
-                let resolved_dir = resolve_speech_model_dir(&self.paths, &cfg)
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| cfg.model_dir.clone());
-                if !self.speech.model_loaded() {
-                    events.extend(self.speech.handle(SpeechRequest::LoadModel(SpeechModelConfig {
-                        model_dir: resolved_dir,
-                        language: language.clone().unwrap_or_else(|| cfg.language.clone()),
-                        punctuation: cfg.punctuation,
-                        vad: cfg.vad,
-                    })));
-                }
-                let sample_rate = if cfg.sample_rate == 0 { 16000 } else { cfg.sample_rate };
-                let channels = if cfg.channels == 0 { 1 } else { cfg.channels };
-                events.extend(self.speech.handle(SpeechRequest::StartSession {
+                let sample_rate = cfg.sample_rate;
+                let channels = cfg.channels;
+                self.speech
+                    .set_dictation_options(cfg.max_seconds, cfg.partial_results);
+                let events = self.speech.handle(SpeechRequest::StartSession {
                     session_id,
                     mode,
                     sample_rate,
                     channels,
-                    language: language.unwrap_or_else(|| cfg.language.clone()),
-                }));
+                    language: language.unwrap_or(cfg.language),
+                });
+                if self.speech.active_session_id() != Some(session_id) {
+                    let code = events
+                        .iter()
+                        .find_map(|event| match event {
+                            SpeechEvent::Error { code, .. } => Some(code.as_str()),
+                            _ => None,
+                        })
+                        .unwrap_or("speech_start_failed");
+                    return Self::err(ControlStatus::InternalError, code);
+                }
                 self.active_sessions.insert(session_id);
                 // Start events stay queued for the first poll/chunk.
                 self.queue_speech_events(session_id, events);
                 Self::ok(ControlSuccess::DictationStarted(DictationStartResult {
+                    max_seconds: cfg.max_seconds,
                     session_id,
                     sample_rate,
                     channels,
                 }))
             }
-            ControlRequest::DictationChunk { session_id, pcm_s16le_b64 } => {
-                let events = self.speech.handle(SpeechRequest::Audio { session_id, pcm_s16le_b64 });
+            ControlRequest::DictationChunk {
+                session_id,
+                pcm_s16le_b64,
+            } => {
+                let events = self.speech.handle(SpeechRequest::Audio {
+                    session_id,
+                    pcm_s16le_b64,
+                });
                 let all = self.take_speech_events(session_id, events);
                 Self::ok(ControlSuccess::DictationEvents { events: all })
             }
@@ -703,7 +811,9 @@ impl ControlHandler for EngineHost {
                 let finished = events.iter().any(|e| match e {
                     SpeechEvent::SessionState { state, .. } => matches!(
                         state,
-                        SpeechSessionState::Finished | SpeechSessionState::Cancelled | SpeechSessionState::Failed
+                        SpeechSessionState::Finished
+                            | SpeechSessionState::Cancelled
+                            | SpeechSessionState::Failed
                     ),
                     _ => false,
                 });

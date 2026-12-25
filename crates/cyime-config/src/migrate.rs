@@ -24,7 +24,10 @@ const V1_MAP: &[(&str, &str)] = &[
     ("inline_preedit", "general.inline_preedit"),
     ("show_code_in_bar", "general.show_code_in_bar"),
     ("punctuation_full_width_map", "punctuation.full_width_map"),
-    ("punctuation_disabled_schemas", "punctuation.disabled_schemas"),
+    (
+        "punctuation_disabled_schemas",
+        "punctuation.disabled_schemas",
+    ),
     ("theme", "appearance.theme"),
     ("font_family", "appearance.font_family"),
     ("font_size", "appearance.font_size"),
@@ -32,7 +35,10 @@ const V1_MAP: &[(&str, &str)] = &[
     ("layout", "appearance.layout"),
     ("opacity", "appearance.opacity"),
     ("corner_radius", "appearance.corner"),
-    ("show_vertical_candidates", "appearance.show_vertical_candidates"),
+    (
+        "show_vertical_candidates",
+        "appearance.show_vertical_candidates",
+    ),
     ("rime_user_dir", "engine.rime_user_dir"),
     ("rime_shared_dir", "engine.rime_shared_dir"),
     ("rime_log_dir", "engine.rime_log_dir"),
@@ -72,7 +78,10 @@ const V1_MAP: &[(&str, &str)] = &[
     ("backup_include_models", "backup.include_models"),
     ("backup_include_rime_user", "backup.include_rime_user"),
     ("backup_include_settings", "backup.include_settings"),
-    ("backup_include_speech_config", "backup.include_speech_config"),
+    (
+        "backup_include_speech_config",
+        "backup.include_speech_config",
+    ),
     ("show_comment", "candidate.show_comment"),
     ("show_source_badge", "candidate.show_source_badge"),
     ("digits_select", "candidate.digits_select"),
@@ -99,7 +108,13 @@ const APPEARANCE_KEYS: &[&str] = &[
     "corner_radius",
     "show_vertical_candidates",
 ];
-const CANDIDATE_KEYS: &[&str] = &["page_size", "show_comment", "show_source_badge", "digits_select", "max_visible_rows"];
+const CANDIDATE_KEYS: &[&str] = &[
+    "page_size",
+    "show_comment",
+    "show_source_badge",
+    "digits_select",
+    "max_visible_rows",
+];
 const ENGINE_KEYS: &[&str] = &[
     "rime_user_dir",
     "rime_shared_dir",
@@ -259,7 +274,9 @@ pub fn is_mobile_only_key(key: &str) -> bool {
 pub fn is_removed_feature_key(key: &str) -> bool {
     if matches!(
         key,
-        "backup.include_plugins"
+        "backup.include_models"
+            | "backup_include_models"
+            | "backup.include_plugins"
             | "backup_include_plugins"
             | "keymap.toggle_symbol_panel"
             | "plugins"
@@ -275,15 +292,24 @@ pub fn is_removed_feature_key(key: &str) -> bool {
     if !key.contains('.') {
         return matches!(
             key,
-            "installed_market_ids" | "transcribe_plugin_active" | "quick_actions_plugin_buttons_placed"
+            "installed_market_ids"
+                | "transcribe_plugin_active"
+                | "quick_actions_plugin_buttons_placed"
         ) || key.starts_with("plugins_")
             || key.starts_with("clipboard_");
     }
     false
 }
 
-fn purge_removed_legacy(legacy: &mut BTreeMap<String, JsonValue>, warnings: &mut Vec<String>) -> bool {
-    let removed: Vec<String> = legacy.keys().filter(|k| is_removed_feature_key(k)).cloned().collect();
+fn purge_removed_legacy(
+    legacy: &mut BTreeMap<String, JsonValue>,
+    warnings: &mut Vec<String>,
+) -> bool {
+    let removed: Vec<String> = legacy
+        .keys()
+        .filter(|k| is_removed_feature_key(k))
+        .cloned()
+        .collect();
     for key in &removed {
         legacy.remove(key);
         warnings.push(format!("dropped removed-feature legacy key: {key}"));
@@ -331,7 +357,11 @@ fn record_unknown(
     legacy.entry(key).or_insert_with(|| toml_to_json(value));
 }
 
-pub fn migrate_v1_to_v2(root: &mut Table, legacy: &mut BTreeMap<String, JsonValue>, warnings: &mut Vec<String>) {
+pub fn migrate_v1_to_v2(
+    root: &mut Table,
+    legacy: &mut BTreeMap<String, JsonValue>,
+    warnings: &mut Vec<String>,
+) {
     let old = std::mem::take(root);
     let mut punctuation_mode: Option<TomlValue> = None;
     for (key, value) in old {
@@ -340,7 +370,11 @@ pub fn migrate_v1_to_v2(root: &mut Table, legacy: &mut BTreeMap<String, JsonValu
         }
         if key == "punctuation_full_width" {
             if let Some(b) = value.as_bool() {
-                punctuation_mode = Some(TomlValue::String(if b { "full_width".into() } else { "follow_scheme".into() }));
+                punctuation_mode = Some(TomlValue::String(if b {
+                    "full_width".into()
+                } else {
+                    "follow_scheme".into()
+                }));
                 continue;
             }
         }
@@ -371,7 +405,11 @@ pub fn migrate_v1_to_v2(root: &mut Table, legacy: &mut BTreeMap<String, JsonValu
     root.insert("version".into(), TomlValue::Integer(2));
 }
 
-pub fn migrate_v2_to_v3(root: &mut Table, legacy: &mut BTreeMap<String, JsonValue>, warnings: &mut Vec<String>) {
+pub fn migrate_v2_to_v3(
+    root: &mut Table,
+    legacy: &mut BTreeMap<String, JsonValue>,
+    warnings: &mut Vec<String>,
+) {
     let old = std::mem::take(root);
     let mut new_root = Table::new();
     let mut keymap_patch: Table = Table::new();
@@ -382,7 +420,11 @@ pub fn migrate_v2_to_v3(root: &mut Table, legacy: &mut BTreeMap<String, JsonValu
             "general" => {
                 if let Some(t) = value.as_table() {
                     for (k, v) in t {
-                        let mapped = if k == "emoji" { "emoji_enabled" } else { k.as_str() };
+                        let mapped = if k == "emoji" {
+                            "emoji_enabled"
+                        } else {
+                            k.as_str()
+                        };
                         if V2_GENERAL_TOP.contains(&mapped) {
                             new_root.insert(mapped.to_string(), v.clone());
                         } else {
@@ -396,9 +438,17 @@ pub fn migrate_v2_to_v3(root: &mut Table, legacy: &mut BTreeMap<String, JsonValu
                     if !new_root.contains_key("appearance") {
                         new_root.insert("appearance".into(), TomlValue::Table(Table::new()));
                     }
-                    let out = new_root.get_mut("appearance").unwrap().as_table_mut().unwrap();
+                    let out = new_root
+                        .get_mut("appearance")
+                        .unwrap()
+                        .as_table_mut()
+                        .unwrap();
                     for (k, v) in t {
-                        let mapped = if k == "corner" { "corner_radius" } else { k.as_str() };
+                        let mapped = if k == "corner" {
+                            "corner_radius"
+                        } else {
+                            k.as_str()
+                        };
                         if APPEARANCE_KEYS.contains(&mapped) {
                             out.insert(mapped.to_string(), v.clone());
                         } else {
@@ -504,7 +554,11 @@ pub fn migrate_v2_to_v3(root: &mut Table, legacy: &mut BTreeMap<String, JsonValu
 /// v3 -> v4: the plugin and clipboard features were removed. Drop their old config keys
 /// (`[plugins]`, `plugins_enabled`, `plugins_dir`, `backup.include_plugins`, `clipboard_*`,
 /// ...) instead of carrying them into `legacy`; every other key is left untouched.
-pub fn migrate_v3_to_v4(root: &mut Table, legacy: &mut BTreeMap<String, JsonValue>, warnings: &mut Vec<String>) {
+pub fn migrate_v3_to_v4(
+    root: &mut Table,
+    legacy: &mut BTreeMap<String, JsonValue>,
+    warnings: &mut Vec<String>,
+) {
     let old = std::mem::take(root);
     let mut new_root = Table::new();
     for (key, value) in old {
@@ -538,11 +592,20 @@ pub fn migrate_v3_to_v4(root: &mut Table, legacy: &mut BTreeMap<String, JsonValu
 }
 
 /// Move unknown keys anywhere below a schema container into `legacy`, drop mobile-only keys.
-fn sweep_unknown(table: &mut Table, prefix: &str, legacy: &mut BTreeMap<String, JsonValue>, warnings: &mut Vec<String>) -> bool {
+fn sweep_unknown(
+    table: &mut Table,
+    prefix: &str,
+    legacy: &mut BTreeMap<String, JsonValue>,
+    warnings: &mut Vec<String>,
+) -> bool {
     let mut changed = false;
     let keys: Vec<String> = table.keys().cloned().collect();
     for key in keys {
-        let path = if prefix.is_empty() { key.clone() } else { format!("{prefix}.{key}") };
+        let path = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
         if path == "legacy" || is_leaf(&path) {
             continue;
         }
@@ -564,7 +627,11 @@ fn sweep_unknown(table: &mut Table, prefix: &str, legacy: &mut BTreeMap<String, 
     changed
 }
 
-pub fn parse_config_value(mut root: Table) -> Result<ParsedDoc, String> {
+pub fn parse_config_value(root: Table) -> Result<ParsedDoc, String> {
+    parse_config(root, false)
+}
+
+pub(crate) fn parse_config(mut root: Table, strict: bool) -> Result<ParsedDoc, String> {
     let mut warnings = Vec::new();
 
     let version = match root.get("version") {
@@ -613,27 +680,45 @@ pub fn parse_config_value(mut root: Table) -> Result<ParsedDoc, String> {
     let swept = sweep_unknown(&mut root, "", &mut legacy, &mut warnings);
     let mut needs_save = migrated_from.is_some() || swept || purged_legacy;
 
+    let has_candidate_size = root
+        .get("candidate")
+        .is_some_and(|v| v.get("page_size").is_some());
     let config_json = toml_to_json(&TomlValue::Table(root));
-    let mut config: Config = serde_json::from_value(config_json).map_err(|e| format!("invalid config: {e}"))?;
+    let mut config: Config =
+        serde_json::from_value(config_json).map_err(|e| format!("invalid config: {e}"))?;
     config.version = CONFIG_VERSION;
 
     if !config.keys.set.is_empty() || !config.keys.clear.is_empty() {
         let patch = config.keys.clone();
         if let Err(e) = patch.apply(&mut config.keymap) {
+            if strict {
+                return Err(format!("invalid keys patch: {e}"));
+            }
             warnings.push(format!("ignored keys patch: {e}"));
         }
     }
 
     let legacy_next_page_default =
-        config.keymap.next_page.iter().map(String::as_str).eq(["plus", "Down", "Page_Down"]);
-    let next_page_overridden =
-        config.keys.set.contains_key("next_page") || config.keys.clear.iter().any(|k| k == "next_page");
+        config
+            .keymap
+            .next_page
+            .iter()
+            .map(String::as_str)
+            .eq(["plus", "Down", "Page_Down"]);
+    let next_page_overridden = config.keys.set.contains_key("next_page")
+        || config.keys.clear.iter().any(|k| k == "next_page");
     if legacy_next_page_default && !next_page_overridden {
         config.keymap.next_page = KeymapConfig::default().next_page;
         needs_save = true;
         warnings.push("next_page default now includes equal".into());
     }
 
+    if strict {
+        if !has_candidate_size {
+            config.candidate.page_size = config.page_size;
+        }
+        config.validate()?;
+    }
     let before = serde_json::to_value(&config).ok();
     config.sanitize();
     if before != serde_json::to_value(&config).ok() {
@@ -645,6 +730,10 @@ pub fn parse_config_value(mut root: Table) -> Result<ParsedDoc, String> {
         config.legacy = legacy;
     }
 
-    Ok(ParsedDoc { config, warnings, migrated_from, needs_save })
+    Ok(ParsedDoc {
+        config,
+        warnings,
+        migrated_from,
+        needs_save,
+    })
 }
-

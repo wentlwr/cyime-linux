@@ -11,7 +11,10 @@ pub fn workspace_root() -> PathBuf {
 }
 
 pub fn target_dir() -> PathBuf {
-    workspace_root().join("target")
+    std::env::var_os("CARGO_TARGET_DIR")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| workspace_root().join("target"))
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -26,5 +29,5 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 pub fn now_rfc3339() -> String {
-    chrono::Utc::now().to_rfc3339()
+    cyime_protocol::timestamp::utc_timestamp()
 }

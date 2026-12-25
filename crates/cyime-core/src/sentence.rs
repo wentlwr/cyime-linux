@@ -1,8 +1,6 @@
 use crate::backend::Backend;
 use crate::builtin::segment_pinyin;
-use cyime_protocol::{
-    Candidate, CandidateSource, SentenceEditCommand, SentenceEditorState,
-};
+use cyime_protocol::{Candidate, CandidateSource, SentenceEditCommand, SentenceEditorState};
 
 #[derive(Clone, Debug)]
 pub(crate) struct SentenceEditor {
@@ -209,7 +207,10 @@ impl SentenceEditor {
     }
 
     pub fn move_left(&mut self, backend: &dyn Backend) {
-        let len = self.state.selection_end.saturating_sub(self.state.selection_start);
+        let len = self
+            .state
+            .selection_end
+            .saturating_sub(self.state.selection_start);
         let total = self.chars().len();
         let s = self.state.selection_start;
         if s == 0 || len == 0 {
@@ -220,7 +221,10 @@ impl SentenceEditor {
     }
 
     pub fn move_right(&mut self, backend: &dyn Backend) {
-        let len = self.state.selection_end.saturating_sub(self.state.selection_start);
+        let len = self
+            .state
+            .selection_end
+            .saturating_sub(self.state.selection_start);
         let total = self.chars().len();
         let e = self.state.selection_end;
         if len == 0 || e >= total {

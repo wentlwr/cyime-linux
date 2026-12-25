@@ -67,7 +67,7 @@ pub extern "C" fn cyime_engine_new(
         if let Some(id) = requested_schema {
             config.schema = id.to_string();
         }
-        let engine = Engine::with_dicts(config);
+        let engine = Engine::with_paths(config, &cyime_protocol::XdgPaths::from_env());
         if requested_schema.is_some() && !engine.snapshot().rime_ready {
             return std::ptr::null_mut();
         }
@@ -85,8 +85,11 @@ pub extern "C" fn cyime_engine_preload() {
     }));
 }
 
+/// # Safety
+/// A non-null pointer must be a live handle returned by `cyime_engine_new`.
+/// No other call may use it during or after this call. Free it exactly once.
 #[no_mangle]
-pub extern "C" fn cyime_engine_free(engine: *mut EngineHandle) {
+pub unsafe extern "C" fn cyime_engine_free(engine: *mut EngineHandle) {
     if engine.is_null() {
         return;
     }
@@ -139,10 +142,7 @@ pub extern "C" fn cyime_engine_key_json(
             Err(e) => return error_json(format!("invalid key json: {e}")),
         };
         let Some(out) = with_engine(engine, |engine| {
-            let reply = engine.apply(CommandEnvelope::new(
-                engine.revision(),
-                UiCommand::Key(key),
-            ));
+            let reply = engine.apply(CommandEnvelope::new(engine.revision(), UiCommand::Key(key)));
             reply_json(&reply)
         }) else {
             return error_json("engine is null");
@@ -236,8 +236,11 @@ pub extern "C" fn cyime_engine_stats_json(engine: *mut EngineHandle) -> *mut c_c
     result.unwrap_or_else(|_| error_json("panic in cyime_engine_stats_json"))
 }
 
+/// # Safety
+/// A non-null pointer must be an unmodified, owned string returned by this
+/// library. No other references may remain. Free it exactly once.
 #[no_mangle]
-pub extern "C" fn cyime_string_free(s: *mut c_char) {
+pub unsafe extern "C" fn cyime_string_free(s: *mut c_char) {
     if s.is_null() {
         return;
     }

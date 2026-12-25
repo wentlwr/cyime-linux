@@ -16,10 +16,10 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use cyime_core::SentenceRescorer;
+use crate::SentenceRescorer;
 use cyime_protocol::Candidate;
 
-use crate::portable::ngram::NgramModel;
+use crate::ngram::NgramModel;
 
 pub const NGRAM_MODEL_FILE: &str = "t9_ngram.lm";
 pub const VOCAB_FILE: &str = "t9_rerank.vocab";
@@ -102,7 +102,7 @@ impl NativeRescorer {
                 - 1.0
         };
         self.vocab = vocab;
-        self.vocab_loaded = true;
+        self.vocab_loaded = !self.vocab.is_empty();
     }
 
     pub fn set_sentence_start(&mut self, enabled: bool) {
@@ -133,12 +133,7 @@ impl NativeRescorer {
     /// `-inf`/non-finite values propagate for unknown-only n-gram inputs.
     pub fn score_text(&self, text: &str) -> Option<f64> {
         let vocab_score = if self.vocab_loaded {
-            Some(
-                self.vocab
-                    .get(text)
-                    .copied()
-                    .unwrap_or(self.vocab_baseline),
-            )
+            Some(self.vocab.get(text).copied().unwrap_or(self.vocab_baseline))
         } else {
             None
         };
@@ -160,9 +155,7 @@ impl NativeRescorer {
 
     fn schema_supported(schema: &str) -> bool {
         let lowered = schema.to_ascii_lowercase();
-        !lowered.starts_with("t9")
-            && !lowered.contains("bopomofo")
-            && !lowered.contains("zhuyin")
+        !lowered.starts_with("t9") && !lowered.contains("bopomofo") && !lowered.contains("zhuyin")
     }
 
     /// Reorder candidates by descending score with stable ties; preserves every
@@ -179,7 +172,11 @@ impl NativeRescorer {
             .iter()
             .enumerate()
             .map(|(index, candidate)| {
-                (index, self.score_text(&candidate.text).unwrap_or(f64::NEG_INFINITY))
+                (
+                    index,
+                    self.score_text(&candidate.text)
+                        .unwrap_or(f64::NEG_INFINITY),
+                )
             })
             .collect();
         if scored.iter().all(|(_, score)| !score.is_finite()) {
@@ -187,7 +184,11 @@ impl NativeRescorer {
         }
         let mut order = scored.clone();
         order.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        if order.iter().map(|(index, _)| *index).eq(0..candidates.len()) {
+        if order
+            .iter()
+            .map(|(index, _)| *index)
+            .eq(0..candidates.len())
+        {
             return;
         }
         let reordered: Vec<Candidate> = order
@@ -226,4 +227,75 @@ impl SentenceRescorer for NativeRescorer {
     fn rescore(&mut self, input: &str, schema: &str, candidates: &mut Vec<Candidate>) {
         self.rescore_candidates(input, schema, candidates);
     }
+}
+
+// A single managed model serves all Fcitx input contexts. Re-check its generation
+// at a composition boundary, never between candidate display and selection.
+use std::os::unix::fs::MetadataExt;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+impl SentenceRescorer for Arc<NativeRescorer> {
+    fn rescore(&mut self, input: &str, schema: &str, candidates: &mut Vec<Candidate>) {
+        self.rescore_candidates(input, schema, candidates);
+    }
+}
+
+type Stamp = Option<(u64, i64, i64)>;
+fn stamp(path: &Path) -> Stamp {
+    let m = path.symlink_metadata().ok()?;
+    m.is_file().then(|| (m.ino(), m.ctime(), m.ctime_nsec()))
+}
+
+struct CachedModel {
+    state: PathBuf,
+    generation: Stamp,
+    dir: PathBuf,
+    files: [Stamp; 2],
+    model: Option<Arc<NativeRescorer>>,
+}
+
+fn current_dir(root: &Path, state: &Path) -> Option<PathBuf> {
+    const ID: &str = "sentence-rescore-26key";
+    let data: serde_json::Value = serde_json::from_slice(&std::fs::read(state).ok()?).ok()?;
+    let version = data["models"][ID]["current"].as_str()?;
+    if Path::new(version).file_name()?.to_str()? != version {
+        return None;
+    }
+    Some(root.join(ID).join(version))
+}
+
+pub(crate) fn installed(paths: &cyime_protocol::XdgPaths) -> Option<Box<dyn SentenceRescorer>> {
+    static CACHE: Mutex<Option<CachedModel>> = Mutex::new(None);
+    let root = paths.models_dir();
+    let state = root.join("installed.json");
+    let generation = stamp(&state);
+    let mut cache = CACHE.lock().ok()?;
+    let dir = match cache.as_ref() {
+        Some(cached) if cached.state == state && cached.generation == generation => {
+            cached.dir.clone()
+        }
+        _ => current_dir(&root, &state).unwrap_or(root),
+    };
+    let files = [
+        stamp(&dir.join(NGRAM_MODEL_FILE)),
+        stamp(&dir.join(VOCAB_FILE)),
+    ];
+    if !cache.as_ref().is_some_and(|cached| {
+        cached.state == state
+            && cached.generation == generation
+            && cached.dir == dir
+            && cached.files == files
+    }) {
+        let model = NativeRescorer::new(&dir);
+        let model = model.is_active().then(|| Arc::new(model));
+        *cache = Some(CachedModel {
+            state,
+            generation,
+            dir,
+            files,
+            model,
+        });
+    }
+    Some(Box::new(cache.as_ref()?.model.clone()?))
 }

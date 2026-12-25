@@ -9,3 +9,5 @@ pub use host::{resolve_model_catalog, EngineHost};
 
 /// Crate version reported by `cyime ping` and the control plane.
 pub const CLI_VERSION: &str = env!("CARGO_PKG_VERSION");
+#[cfg(test)]
+mod regression;

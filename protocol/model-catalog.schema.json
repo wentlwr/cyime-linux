@@ -148,24 +148,18 @@
           "type": "string",
           "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
           "description": "模型唯一标识：1..=64 位小写字母、数字、- 或 _。",
-          "not": {
-            "$ref": "#/$defs/forbiddenText"
-          }
+          "$ref": "#/$defs/forbiddenText"
         },
         "name": {
           "type": "string",
           "minLength": 1,
-          "not": {
-            "$ref": "#/$defs/forbiddenText"
-          }
+          "$ref": "#/$defs/forbiddenText"
         },
         "version": {
           "type": "string",
           "pattern": "^[A-Za-z0-9._+-]{1,64}$",
           "description": "模型版本（下载缓存与安装目录名），如 2365baeacb50。",
-          "not": {
-            "$ref": "#/$defs/forbiddenText"
-          }
+          "$ref": "#/$defs/forbiddenText"
         },
         "category": {
           "enum": [
@@ -182,16 +176,12 @@
           "type": "string",
           "minLength": 1,
           "description": "推理运行时，如 sherpa-onnx、librime+cyime-t9ngram。",
-          "not": {
-            "$ref": "#/$defs/forbiddenText"
-          }
+          "$ref": "#/$defs/forbiddenText"
         },
         "description": {
           "type": "string",
           "default": "",
-          "not": {
-            "$ref": "#/$defs/forbiddenText"
-          }
+          "$ref": "#/$defs/forbiddenText"
         },
         "files": {
           "type": "array",

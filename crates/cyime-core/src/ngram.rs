@@ -56,7 +56,9 @@ fn get_f32(bytes: &[u8], offset: usize) -> f32 {
 
 fn get_id24(bytes: &[u8], offset: usize) -> u32 {
     match bytes.get(offset..offset + 3) {
-        Some(slice) => u32::from(slice[0]) | (u32::from(slice[1]) << 8) | (u32::from(slice[2]) << 16),
+        Some(slice) => {
+            u32::from(slice[0]) | (u32::from(slice[1]) << 8) | (u32::from(slice[2]) << 16)
+        }
         None => 0,
     }
 }
@@ -545,8 +547,7 @@ impl NgramModel {
                 last = mid;
             }
         }
-        if first < end
-            && get_id24(&self.data, (self.tri_next_offset + first * 3) as usize) == word
+        if first < end && get_id24(&self.data, (self.tri_next_offset + first * 3) as usize) == word
         {
             first as i64
         } else {
@@ -604,7 +605,8 @@ impl NgramModel {
         }
         let pair = pair as u64;
         if word != K_UNSEEN {
-            let found = self.find_trigram(self.tri_begin(pair), self.tri_begin(pair + 1), word as u32);
+            let found =
+                self.find_trigram(self.tri_begin(pair), self.tri_begin(pair + 1), word as u32);
             if found >= 0 {
                 return self.tri_logp(found as u64);
             }

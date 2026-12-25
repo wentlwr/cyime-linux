@@ -27,6 +27,10 @@ class QQuickItem;
 class QQuickView;
 class CyimeUIBridge;
 
+namespace cyime_ui {
+class WaylandWindowTracker;
+}
+
 // fcitx5 UserInterface addon backed by Qt6/QML (ui/qml embedded as qrc:/cyime/ui).
 FCITX_ADDON_DECLARE_FUNCTION(CyimeUI, showDictation,
                             void(bool, const std::string &));
@@ -93,6 +97,9 @@ private:
     void positionDictation();
     void placeNearCursor(fcitx::InputContext *ic, QQuickView *view, int gap,
                          bool preferBelow);
+    void startWindowTracker();
+    void onWaylandWindowChanged();
+    void repositionVisiblePanels();
 
     void onCandidateClicked(int pageIndex);
     void onPageRequested(bool next);
@@ -129,6 +136,7 @@ private:
     QQuickItem *extendedRoot_ = nullptr;
     QQuickItem *dictationRoot_ = nullptr;
     QQuickItem *symbolRoot_ = nullptr;
+    std::unique_ptr<cyime_ui::WaylandWindowTracker> windowTracker_;
 
     fcitx::TrackableObjectReference<fcitx::InputContext> tracked_;
     std::vector<

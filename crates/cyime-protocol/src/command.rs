@@ -48,15 +48,25 @@ pub enum UiCommand {
     /// or ignored here).
     Key(KeyEvent),
     /// Select by index within the visible page.
-    SelectCandidate { index: usize },
+    SelectCandidate {
+        index: usize,
+    },
     /// Select by index within the whole candidate list.
-    SelectCandidateGlobal { index: usize },
+    SelectCandidateGlobal {
+        index: usize,
+    },
     /// Move page: +1 next, -1 previous.
-    Page { delta: i32 },
+    Page {
+        delta: i32,
+    },
     CommitRawInput,
     Escape,
-    MoveCaret { delta: i32 },
-    ToggleMode { mode: ModeToggle },
+    MoveCaret {
+        delta: i32,
+    },
+    ToggleMode {
+        mode: ModeToggle,
+    },
     SetMode {
         #[serde(default)]
         ascii: Option<bool>,
@@ -67,7 +77,9 @@ pub enum UiCommand {
         #[serde(default)]
         emoji_enabled: Option<bool>,
     },
-    ForgetCandidate { index: usize },
+    ForgetCandidate {
+        index: usize,
+    },
     UndoForget,
     OpenSentenceEditor {
         #[serde(default)]
@@ -115,7 +127,10 @@ pub enum EngineEffect {
     /// Hand the key back to the application (unconsumed keys, or explicit passthrough).
     ForwardKey(KeyEvent),
     /// User-visible notice (toast/status bar).
-    Notify { text: String, level: crate::StatusLevel },
+    Notify {
+        text: String,
+        level: crate::StatusLevel,
+    },
 }
 
 /// Presentation-only decoration applied in the candidate window; it must never produce a
@@ -134,10 +149,7 @@ pub fn decorate_candidates(candidates: &[Candidate], offset: usize) -> Vec<Candi
         .enumerate()
         .map(|(i, c)| CandidateDecoration {
             index: offset + i,
-            label: c
-                .label
-                .clone()
-                .unwrap_or_else(|| (i + 1).to_string()),
+            label: c.label.clone().unwrap_or_else(|| (i + 1).to_string()),
             source: c.source,
             selectable: c.is_selectable(),
         })

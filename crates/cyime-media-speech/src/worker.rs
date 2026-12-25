@@ -28,6 +28,7 @@ struct ActiveSession {
     max_samples: u64,
     vad: StreamingVad,
     vad_enabled: bool,
+    partial_results: bool,
     last_partial: Option<String>,
 }
 
@@ -41,6 +42,8 @@ pub struct SpeechWorker<B: AsrBackend> {
     used_ids: HashSet<u64>,
     used_order: VecDeque<u64>,
     shutting_down: bool,
+    dictation_max_ms: u64,
+    partial_results: bool,
 }
 
 impl<B: AsrBackend> SpeechWorker<B> {
@@ -58,7 +61,15 @@ impl<B: AsrBackend> SpeechWorker<B> {
             used_ids: HashSet::new(),
             used_order: VecDeque::new(),
             shutting_down: false,
+            dictation_max_ms: DICTATION_MAX_MS,
+            partial_results: true,
         }
+    }
+
+    /// Options are captured at session start and never extend an active recording.
+    pub fn set_dictation_options(&mut self, max_seconds: u32, partial_results: bool) {
+        self.dictation_max_ms = (u64::from(max_seconds) * 1000).clamp(1, DICTATION_MAX_MS);
+        self.partial_results = partial_results;
     }
 
     pub fn backend(&self) -> &B {
@@ -98,7 +109,12 @@ impl<B: AsrBackend> SpeechWorker<B> {
         SpeechEvent::SessionState { session_id, state }
     }
 
-    fn fail_new_session(events: &mut Vec<SpeechEvent>, session_id: u64, code: &str, message: impl Into<String>) {
+    fn fail_new_session(
+        events: &mut Vec<SpeechEvent>,
+        session_id: u64,
+        code: &str,
+        message: impl Into<String>,
+    ) {
         events.push(Self::error(Some(session_id), code, message));
         events.push(Self::state(session_id, SpeechSessionState::Failed));
     }
@@ -115,7 +131,14 @@ impl<B: AsrBackend> SpeechWorker<B> {
                 sample_rate,
                 channels,
                 language,
-            } => self.handle_start_session(session_id, mode, sample_rate, channels, language, &mut events),
+            } => self.handle_start_session(
+                session_id,
+                mode,
+                sample_rate,
+                channels,
+                language,
+                &mut events,
+            ),
             SpeechRequest::Audio {
                 session_id,
                 pcm_s16le_b64,
@@ -130,7 +153,10 @@ impl<B: AsrBackend> SpeechWorker<B> {
     fn handle_load_model(&mut self, config: SpeechModelConfig, events: &mut Vec<SpeechEvent>) {
         if let Some(active) = self.active.take() {
             self.backend.cancel(active.session_id);
-            events.push(Self::state(active.session_id, SpeechSessionState::Cancelled));
+            events.push(Self::state(
+                active.session_id,
+                SpeechSessionState::Cancelled,
+            ));
         }
         match self.backend.load(&config) {
             Ok(()) => {
@@ -159,10 +185,17 @@ impl<B: AsrBackend> SpeechWorker<B> {
     fn handle_unload_model(&mut self, events: &mut Vec<SpeechEvent>) {
         if let Some(active) = self.active.take() {
             self.backend.cancel(active.session_id);
-            events.push(Self::state(active.session_id, SpeechSessionState::Cancelled));
+            events.push(Self::state(
+                active.session_id,
+                SpeechSessionState::Cancelled,
+            ));
         }
         self.backend.unload();
-        let model_dir = self.model_config.take().map(|c| c.model_dir).unwrap_or_default();
+        let model_dir = self
+            .model_config
+            .take()
+            .map(|c| c.model_dir)
+            .unwrap_or_default();
         self.model_loaded = false;
         events.push(SpeechEvent::ModelState {
             loaded: false,
@@ -258,7 +291,7 @@ impl<B: AsrBackend> SpeechWorker<B> {
         }
 
         let max_ms = if mode == SpeechMode::Dictation {
-            self.config.vad.max_utterance_ms.max(DICTATION_MAX_MS)
+            self.dictation_max_ms
         } else {
             self.config.vad.max_utterance_ms.max(1)
         };
@@ -277,6 +310,7 @@ impl<B: AsrBackend> SpeechWorker<B> {
             max_samples,
             vad: StreamingVad::new(self.config.vad.clone()),
             vad_enabled,
+            partial_results: self.partial_results,
             last_partial: None,
         });
         events.push(Self::state(session_id, SpeechSessionState::Started));
@@ -324,7 +358,11 @@ impl<B: AsrBackend> SpeechWorker<B> {
             if let Err(err) = self.backend.feed(session_id, feed_part) {
                 self.backend.cancel(session_id);
                 self.active = None;
-                events.push(Self::error(Some(session_id), "backend_error", err.to_string()));
+                events.push(Self::error(
+                    Some(session_id),
+                    "backend_error",
+                    err.to_string(),
+                ));
                 events.push(Self::state(session_id, SpeechSessionState::Failed));
                 return;
             }
@@ -337,7 +375,12 @@ impl<B: AsrBackend> SpeechWorker<B> {
             }
         }
 
-        if let Some(text) = self.backend.partial(session_id) {
+        if let Some(text) = self
+            .active
+            .as_ref()
+            .filter(|a| a.partial_results)
+            .and_then(|_| self.backend.partial(session_id))
+        {
             if let Some(active) = self.active.as_mut() {
                 if !text.is_empty() && active.last_partial.as_deref() != Some(text.as_str()) {
                     active.last_partial = Some(text.clone());
@@ -398,7 +441,10 @@ impl<B: AsrBackend> SpeechWorker<B> {
         self.shutting_down = true;
         if let Some(active) = self.active.take() {
             self.backend.cancel(active.session_id);
-            events.push(Self::state(active.session_id, SpeechSessionState::Cancelled));
+            events.push(Self::state(
+                active.session_id,
+                SpeechSessionState::Cancelled,
+            ));
         }
     }
 
@@ -424,7 +470,11 @@ impl<B: AsrBackend> SpeechWorker<B> {
                 events.push(Self::state(session_id, SpeechSessionState::Finished));
             }
             Err(err) => {
-                events.push(Self::error(Some(session_id), "backend_error", err.to_string()));
+                events.push(Self::error(
+                    Some(session_id),
+                    "backend_error",
+                    err.to_string(),
+                ));
                 events.push(Self::state(session_id, SpeechSessionState::Failed));
             }
         }

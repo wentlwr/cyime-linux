@@ -21,7 +21,7 @@ pub fn now_millis() -> u64 {
 }
 
 pub fn now_rfc3339() -> String {
-    chrono::Utc::now().to_rfc3339()
+    cyime_protocol::timestamp::utc_timestamp()
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -37,7 +37,10 @@ pub fn read_limited<R: Read>(reader: &mut R, limit: u64) -> io::Result<Vec<u8>> 
     let mut buf = Vec::new();
     reader.take(limit.saturating_add(1)).read_to_end(&mut buf)?;
     if buf.len() as u64 > limit {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("data exceeds {limit} bytes")));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("data exceeds {limit} bytes"),
+        ));
     }
     Ok(buf)
 }
@@ -45,6 +48,10 @@ pub fn read_limited<R: Read>(reader: &mut R, limit: u64) -> io::Result<Vec<u8>> 
 /// Create `path` (and missing ancestors) as private directories, rejecting symlinked or
 /// non-directory components. Existing ancestors are only validated, never re-chmodded.
 pub fn ensure_dir_700(path: &Path) -> io::Result<()> {
+    ensure_directory(path, true)
+}
+
+fn ensure_directory(path: &Path, private: bool) -> io::Result<()> {
     if path.as_os_str().is_empty() || path == Path::new(".") {
         return Ok(());
     }
@@ -84,13 +91,16 @@ pub fn ensure_dir_700(path: &Path) -> io::Result<()> {
             Err(e) => return Err(e),
         }
     }
-    if path.parent().is_some() {
+    if private && path.parent().is_some() {
         let meta = fs::symlink_metadata(path)?;
         let euid = unsafe { libc::geteuid() };
         if meta.uid() != euid {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!("directory {} is not owned by the current user", path.display()),
+                format!(
+                    "directory {} is not owned by the current user",
+                    path.display()
+                ),
             ));
         }
         fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
@@ -98,13 +108,90 @@ pub fn ensure_dir_700(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+pub(crate) fn export_temp(dest: &Path) -> io::Result<tempfile::NamedTempFile> {
+    let dir = parent_dir(dest);
+    ensure_directory(dir, false)?;
+    tempfile::Builder::new()
+        .prefix(".cyime-backup-")
+        .tempfile_in(dir)
+}
+
+pub(crate) fn publish(
+    mut tmp: tempfile::NamedTempFile,
+    dest: &Path,
+    automatic: bool,
+) -> io::Result<PathBuf> {
+    tmp.as_file()
+        .set_permissions(fs::Permissions::from_mode(0o600))?;
+    tmp.as_file().sync_all()?;
+    let mut target = dest.to_owned();
+    if automatic {
+        for n in 1_u64.. {
+            match tmp.persist_noclobber(&target) {
+                Ok(_) => break,
+                Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
+                    tmp = e.file;
+                    let stem = dest.file_stem().unwrap_or_default().to_string_lossy();
+                    let ext = dest.extension().unwrap_or_default().to_string_lossy();
+                    target = dest.with_file_name(format!("{stem}-{n}.{ext}"));
+                }
+                Err(e) => return Err(e.error),
+            }
+        }
+    } else {
+        tmp.persist(dest).map_err(|e| e.error)?;
+    }
+    fs::File::open(parent_dir(&target))?.sync_all()?;
+    Ok(target)
+}
+
+pub(crate) fn optional_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(mut f) if f.metadata()?.is_file() => {
+            read_limited(&mut f, crate::full::MAX_ENTRY_BYTES).map(Some)
+        }
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("not a regular file: {}", path.display()),
+        )),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+pub(crate) fn settings_snapshot(paths: &cyime_protocol::XdgPaths) -> Result<String, BackupError> {
+    use cyime_config::ConfigStore;
+    match optional_file(&paths.config_file())? {
+        Some(bytes) => {
+            validate_settings(&bytes)?;
+            String::from_utf8(bytes).map_err(|e| BackupError::InvalidManifest(e.to_string()))
+        }
+        None => ConfigStore::to_toml(&cyime_protocol::Config::default())
+            .map_err(|e| BackupError::InvalidManifest(e.to_string())),
+    }
+}
+
+pub(crate) fn validate_settings(bytes: &[u8]) -> Result<(), BackupError> {
+    cyime_config::ConfigStore::validate_backup(bytes)
+        .map(|_| ())
+        .map_err(|e| BackupError::InvalidManifest(format!("settings: {e}")))
+}
+
 fn atomic_temp_in(parent: &Path) -> io::Result<tempfile::NamedTempFile> {
-    tempfile::Builder::new().prefix(".cyime-tmp-").tempfile_in(parent)
+    tempfile::Builder::new()
+        .prefix(".cyime-tmp-")
+        .tempfile_in(parent)
 }
 
 fn persist_0600(tmp: tempfile::NamedTempFile, target: &Path) -> io::Result<()> {
     tmp.as_file().sync_all()?;
-    tmp.as_file().set_permissions(fs::Permissions::from_mode(0o600))?;
+    tmp.as_file()
+        .set_permissions(fs::Permissions::from_mode(0o600))?;
     tmp.persist(target).map_err(|e| e.error)?;
     if let Some(parent) = target.parent() {
         if let Ok(dir) = fs::File::open(parent) {
@@ -116,7 +203,9 @@ fn persist_0600(tmp: tempfile::NamedTempFile, target: &Path) -> io::Result<()> {
 }
 
 fn parent_dir(path: &Path) -> &Path {
-    path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."))
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
 }
 
 /// Atomic 0600 write with a private parent directory.
@@ -140,7 +229,9 @@ pub fn write_file_600_from(source: &Path, target: &Path) -> io::Result<()> {
 
 /// True when the path itself exists and is a symbolic link (does not follow it).
 pub fn is_symlink(path: &Path) -> bool {
-    fs::symlink_metadata(path).map(|m| m.file_type().is_symlink()).unwrap_or(false)
+    fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
 }
 
 /// Validate an archive entry name: relative POSIX path, no `.`/`..`/empty segments, no
@@ -157,7 +248,8 @@ pub fn safe_archive_name(raw: &str) -> bool {
     if name.as_bytes().get(1) == Some(&b':') {
         return false;
     }
-    name.split('/').all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+    name.split('/')
+        .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
 }
 
 /// Join `rel` under `base`, refusing anything that would escape `base`.
@@ -175,7 +267,7 @@ pub fn target_under(base: &Path, rel: &str) -> Result<PathBuf, BackupError> {
 
 /// True when any path segment ends with `.userdb` (a Rime LevelDB user dictionary).
 pub fn is_userdb_path(rel: &str) -> bool {
-    rel.split('/').rev().any(|seg| seg.ends_with(".userdb")) || rel.split('/').any(|seg| seg.ends_with(".userdb"))
+    rel == "userdb.json" || rel.split('/').any(|seg| seg.ends_with(".userdb"))
 }
 
 /// Rime LevelDB lock/log files are not data and must not be overwritten on restore.

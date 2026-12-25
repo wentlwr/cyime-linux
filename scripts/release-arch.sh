@@ -2,7 +2,7 @@
 # Build the Arch Linux release package and source archive.
 #
 # Usage:
-#   scripts/release-arch.sh [--pkgrel N] [--out-dir DIR]
+#   scripts/release-arch.sh [--pkgrel N] [--out-dir DIR] [--source-only]
 #
 # Environment:
 #   CYIME_PKGREL  same as --pkgrel (default 1)
@@ -16,11 +16,13 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
+source_only=0
 pkgrel="${CYIME_PKGREL:-1}"
 out_dir="${OUT_DIR:-${ROOT_DIR}/release}"
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        --source-only) source_only=1; shift ;;
         --pkgrel)
             [ $# -ge 2 ] || { echo "release-arch.sh: --pkgrel needs a value" >&2; exit 2; }
             pkgrel="$2"
@@ -47,10 +49,13 @@ die() {
     exit 1
 }
 
-[ "$(id -u)" -ne 0 ] || die "run as a normal user; makepkg refuses to run as root"
+if (( !source_only )); then
+    [ "$(id -u)" -ne 0 ] || die "run as a normal user; makepkg refuses to run as root"
+    command -v makepkg >/dev/null || die "missing required tool: makepkg"
+fi
 [[ "$pkgrel" =~ ^[0-9]+$ ]] || die "pkgrel must be a non-negative integer: $pkgrel"
 
-for tool in git tar gzip awk makepkg; do
+for tool in git tar gzip awk sort; do
     command -v "$tool" >/dev/null 2>&1 || die "missing required tool: $tool"
 done
 
@@ -76,13 +81,39 @@ log() { printf '[release-arch] %s\n' "$*"; }
 
 log "packaging CyIME ${version}-${pkgrel}"
 
-# Archive only tracked files; in CI the checkout has real LFS contents.
+# Local source builds include the working tree versions of required inputs.
+# Never sweep unrelated untracked files (developer data, reports, secrets).
 (
     cd "$ROOT_DIR"
-    git ls-files -z | tar --null --files-from=- --ignore-failed-read \
-        --transform="s,^,cyime-${version}/," \
-        -czf "$source_tar"
+    ./packaging/check-layout.sh --source
+    {
+        git ls-files -z --cached -- Cargo.toml Cargo.lock rust-toolchain.toml \
+            LICENSE NOTICE.md README.md addon crates data docs native packaging \
+            protocol scripts third_party ui
+        printf '%s\0' \
+            addon/fcitx5-cyime-ui/wayland_window_tracker.{cpp,h} \
+            addon/fcitx5-cyime-ui/protocols/plasma-window-management.xml \
+            crates/cyime-archive/{Cargo.toml,build.rs,src/archive.c,src/lib.rs} \
+            crates/cyime-{backup,cli,core}/src/regression.rs \
+            crates/cyime-backup/src/transaction.rs \
+            crates/cyime-core/{build.rs,src/ngram.rs,src/rescore.rs,src/traditional.c,src/traditional.rs} \
+            crates/cyime-protocol/src/timestamp.rs \
+            scripts/checks/wayland.cpp scripts/checks/wayland.sh \
+            scripts/checks/panels.cpp scripts/checks/panels.sh \
+            scripts/checks/desktop.py scripts/checks/fcitx.cpp \
+            scripts/checks/settings.py scripts/checks/settings.cpp \
+            scripts/checks/daemon.py
+    } | LC_ALL=C sort -zu | while IFS= read -r -d '' path; do
+        if [[ -f "$path" || -L "$path" ]]; then
+            printf '%s\0' "$path"
+        fi
+    done | tar --no-recursion --null --files-from=- \
+        --transform="s,^,cyime-${version}/," -czf "$source_tar"
 )
+if (( source_only )); then
+    log "source archive: $source_tar"
+    exit 0
+fi
 
 build_dir="$(mktemp -d "${TMPDIR:-/tmp}/cyime-release.XXXXXX")"
 cleanup() {

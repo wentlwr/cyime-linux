@@ -5,10 +5,13 @@ Priority: optional
 Architecture: amd64
 Installed-Size: 351400
 Maintainer: CyIME Linux Port <cyime@localhost>
-Homepage: https://github.com/kingzcheung/CyIME
+Homepage: https://github.com/wentlwr/cyime-linux
 Depends: fcitx5 (>= 5.1),
          libfcitx5core7 (>= 5.1) | libfcitx5core7t64 | libfcitx5core,
          libjson-c5,
+         libzip4 | libzip4t64 | libzip5,
+         libicu78 | libicu77 | libicu76 | libicu75 | libicu74 | libicu72,
+         libwayland-client0,
          libc6 (>= 2.39),
          libgcc-s1,
          libstdc++6 (>= 13),

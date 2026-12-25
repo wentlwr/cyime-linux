@@ -13,20 +13,23 @@ fn main() {
         _ => default_dir,
     };
     if !dir.is_dir() {
-        panic!("sherpa library directory {} is not a directory", dir.display());
+        panic!(
+            "sherpa library directory {} is not a directory",
+            dir.display()
+        );
     }
     let lib = dir.join("libsherpa-onnx-c-api.so");
     if !lib.exists() {
-        panic!(
-            "libsherpa-onnx-c-api.so not found in {}",
-            dir.display()
-        );
+        panic!("libsherpa-onnx-c-api.so not found in {}", dir.display());
     }
     let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
 
     println!("cargo:rustc-link-search=native={}", dir.display());
     println!("cargo:rustc-link-lib=dylib=sherpa-onnx-c-api");
-    println!("cargo:rustc-link-arg=-Wl,-rpath,{}", dir.display());
+    println!("cargo:rerun-if-env-changed=CYIME_PACKAGED");
     // Installed layout: /usr/bin/cyime -> /usr/lib/cyime/libsherpa-onnx-c-api.so
     println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN/../lib/cyime");
+    if std::env::var_os("CYIME_PACKAGED").is_none() {
+        println!("cargo:rustc-link-arg=-Wl,-rpath,{}", dir.display());
+    }
 }

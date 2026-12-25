@@ -71,11 +71,14 @@ ThemeBridge::ThemeBridge(QObject *parent)
         dirs << QDir(xdgData).filePath(QStringLiteral("cyime/themes"));
     }
     const CyimePaths paths = cyimeResolvePaths();
+    dirs << QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("../share/cyime/themes"));
     dirs << paths.systemThemesDir;
+#ifdef CYIME_SOURCE_DATA_DIR
     const QString sourceData = QStringLiteral(CYIME_SOURCE_DATA_DIR);
     if (!sourceData.isEmpty()) {
         dirs << QDir(sourceData).filePath(QStringLiteral("themes"));
     }
+#endif
     QSet<QString> seen;
     for (const QString &d : dirs) {
         const QString cleaned = QDir::cleanPath(d);

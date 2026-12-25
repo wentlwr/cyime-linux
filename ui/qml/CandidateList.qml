@@ -51,6 +51,11 @@ Item {
         return c && c.text !== undefined && c.text !== null ? String(c.text) : "";
     }
 
+    readonly property real selectedRight: {
+        var item = cursorIndex >= 0 && cursorIndex < cells.count ? cells.itemAt(cursorIndex) : null;
+        return item ? item.x + item.width : 0;
+    }
+
     function pageText() {
         if (totalPages > 1)
             return (currentPage >= 0 ? currentPage + 1 : 1) + "/" + totalPages;
@@ -68,6 +73,7 @@ Item {
             spacing: root.theme.candidateGap
 
             Repeater {
+                id: cells
                 model: root.candidates
                 delegate: Rectangle {
                     id: hCell
@@ -99,6 +105,13 @@ Item {
                             color: hCell.selected ? root.theme.highlightFg : root.theme.candidateFg
                             font.family: root.theme.fontFamily
                             font.pixelSize: root.theme.candidateFontSize
+                        }
+                        Text {
+                            visible: text.length > 0
+                            text: modelData.comment || ""
+                            color: hCell.selected ? root.theme.highlightFg : root.theme.commentFg
+                            font.family: root.theme.fontFamily
+                            font.pixelSize: Math.max(10, root.theme.candidateFontSize - 3)
                         }
                     }
 
@@ -164,6 +177,13 @@ Item {
                         color: vCell.selected ? root.theme.highlightFg : root.theme.candidateFg
                         font.family: root.theme.fontFamily
                         font.pixelSize: root.theme.candidateFontSize
+                    }
+                    Text {
+                        visible: text.length > 0
+                        text: modelData.comment || ""
+                        color: vCell.selected ? root.theme.highlightFg : root.theme.commentFg
+                        font.family: root.theme.fontFamily
+                        font.pixelSize: Math.max(10, root.theme.candidateFontSize - 3)
                     }
                 }
 

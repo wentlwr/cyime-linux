@@ -36,7 +36,7 @@ ScrollView {
         if (dest.length > 0) {
             args.push(dest)
         }
-        if (kind === "full" && scopeCombo.currentIndex > 0) {
+        if (scopeCombo.currentIndex > 0) {
             args.push("--scope", scopeEntries[scopeCombo.currentIndex].id)
         }
         page.runBackup(kind === "portable" ? "创建便携备份（portable）" : "创建完整备份（full）", args)
@@ -65,11 +65,11 @@ ScrollView {
     }
 
     readonly property var scopeEntries: [
-        { id: "all", label: "全部 (all)" },
+        { id: "default", label: "按备份设置" },
+        { id: "all", label: "全部（不含模型）" },
         { id: "settings", label: "设置 (settings)" },
-        { id: "rime", label: "Rime 用户目录 (rime_user)" },
-        { id: "speech", label: "语音配置 (speech_config)" },
-        { id: "models", label: "模型 (models)" }
+        { id: "rime", label: "用户词库（ZIP 含 Rime）" },
+        { id: "speech", label: "语音配置 (speech_config)" }
     ]
 
     readonly property var modeEntries: [
@@ -116,7 +116,7 @@ ScrollView {
 
         SettingsCard {
             title: "创建备份"
-            subtitle: "portable 为单文件 JSON（设置 / 按键），full 为 ZIP 归档；默认保存在 " + String(daemon.paths()["backups_dir"] || "")
+            subtitle: "JSON 可迁移设置、个人词库和语音配置。ZIP 还包含 Rime 文件。模型可从模型目录重新安装。"
 
             RowLayout {
                 Layout.fillWidth: true
@@ -136,12 +136,10 @@ ScrollView {
                     text: "范围"
                     color: themeBridge.textColor
                     font.pixelSize: 13
-                    visible: backupKindCombo.currentIndex === 1
                 }
                 ThemedComboBox {
                     id: scopeCombo
                     Layout.preferredWidth: 240
-                    visible: backupKindCombo.currentIndex === 1
                     textRole: "label"
                     model: page.scopeEntries
                 }
@@ -171,7 +169,7 @@ ScrollView {
             }
             Label {
                 Layout.fillWidth: true
-                text: "对应命令：`cyime --json backup create --portable [OUT]` 或 `--full [OUT] [--scope <范围>]`"
+                text: "选择具体范围会覆盖备份设置。留空输出路径时，文件保存在配置的备份目录中。"
                 color: themeBridge.subtext
                 font.pixelSize: 11
                 wrapMode: Text.Wrap

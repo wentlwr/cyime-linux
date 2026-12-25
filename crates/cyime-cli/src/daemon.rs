@@ -140,13 +140,18 @@ pub fn run_daemon(paths: XdgPaths, opts: DaemonOptions) -> Result<()> {
         lock_file.set_permissions(fs::Permissions::from_mode(0o600))?;
     }
     if lock_file.try_lock_exclusive().is_err() {
-        bail!("another cyime daemon is already running (lock {})", lock_path.display());
+        bail!(
+            "another cyime daemon is already running (lock {})",
+            lock_path.display()
+        );
     }
 
-    let socket_path = opts.socket.clone().unwrap_or_else(|| paths.control_socket());
+    let socket_path = opts
+        .socket
+        .clone()
+        .unwrap_or_else(|| paths.control_socket());
     let mut host = EngineHost::new(paths.clone(), opts.offline || cfg!(feature = "offline"));
     host.prewarm_speech();
-    thread::spawn(|| cyime_core::preload_builtin_dicts());
     let shutdown = host.shutdown_flag();
     let handler: Arc<Mutex<dyn ControlHandler>> = Arc::new(Mutex::new(host));
     let reload_handler = handler.clone();

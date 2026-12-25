@@ -7,7 +7,7 @@
 pub mod algebra;
 pub mod full_pinyin_aux;
 pub mod full_pinyin_tail;
-pub mod ngram;
+pub use cyime_core::ngram;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};

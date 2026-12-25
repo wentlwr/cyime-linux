@@ -8,14 +8,14 @@
 use std::collections::BTreeMap;
 use std::fs;
 
+use crate::transaction::{self, Change, Content};
 use cyime_protocol::{BackupScope, RestoreReport, XdgPaths};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::full::create_full_backup;
 use crate::util::{
-    ensure_dir_700, is_symlink, merge_toml_texts, now_rfc3339, toml_text_from_json, unwrap_toml,
-    write_file_600, SETTINGS_FORMAT,
+    ensure_dir_700, now_rfc3339, optional_file, toml_text_from_json, write_file_600,
+    SETTINGS_FORMAT,
 };
 use crate::{BackupError, ConflictMode};
 
@@ -56,7 +56,11 @@ pub struct PortableBackup {
     pub schema: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
-    #[serde(default, alias = "cyimeVersion", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        alias = "cyimeVersion",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub cyime_version: Option<String>,
     #[serde(default, alias = "createdAt", skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
@@ -109,19 +113,30 @@ impl PortableBackup {
     }
 
     pub fn from_value(value: &Value) -> Result<Self, BackupError> {
-        let obj = value
-            .as_object()
-            .ok_or_else(|| BackupError::UnsupportedPortable("top-level JSON value is not an object".into()))?;
+        let obj = value.as_object().ok_or_else(|| {
+            BackupError::UnsupportedPortable("top-level JSON value is not an object".into())
+        })?;
         let kind = obj.get("kind").and_then(|v| v.as_str()).unwrap_or("");
         if kind != PORTABLE_KIND {
             return Err(BackupError::UnsupportedPortable(format!(
                 "unexpected kind '{kind}' (expected '{PORTABLE_KIND}')"
             )));
         }
-        let mut parsed: Self = serde_json::from_value(value.clone())
-            .map_err(|e| BackupError::UnsupportedPortable(format!("invalid portable backup: {e}")))?;
+        let mut parsed: Self = serde_json::from_value(value.clone()).map_err(|e| {
+            BackupError::UnsupportedPortable(format!("invalid portable backup: {e}"))
+        })?;
         if parsed.schema == 0 {
             parsed.schema = PORTABLE_SCHEMA;
+        }
+        if let Some(settings) = parsed.settings.as_ref() {
+            settings_text(settings)?;
+        }
+        for name in ["speech_tuning", "user_dict", "settings", "legacy"] {
+            if obj.get(name).is_some_and(|v| !v.is_object()) {
+                return Err(BackupError::UnsupportedPortable(format!(
+                    "{name} must be an object"
+                )));
+            }
         }
         Ok(parsed)
     }
@@ -159,16 +174,20 @@ pub struct LegacyKeysImport {
 
 impl LegacyKeysImport {
     pub fn parse(bytes: &[u8]) -> Result<Self, BackupError> {
-        let value: Value = serde_json::from_slice(bytes)
-            .map_err(|e| BackupError::UnsupportedPortable(format!("invalid .cyime-keys.json: {e}")))?;
-        let obj = value
-            .as_object()
-            .ok_or_else(|| BackupError::UnsupportedPortable("invalid .cyime-keys.json: not an object".into()))?;
+        let value: Value = serde_json::from_slice(bytes).map_err(|e| {
+            BackupError::UnsupportedPortable(format!("invalid .cyime-keys.json: {e}"))
+        })?;
+        let obj = value.as_object().ok_or_else(|| {
+            BackupError::UnsupportedPortable("invalid .cyime-keys.json: not an object".into())
+        })?;
         let mut ignored: Vec<String> = LEGACY_IGNORED.iter().map(|s| s.to_string()).collect();
         for key in obj.keys() {
             ignored.push(format!("field:{key}"));
         }
-        Ok(Self { cyime_keys: value, ignored })
+        Ok(Self {
+            cyime_keys: value,
+            ignored,
+        })
     }
 
     pub fn into_portable(self, version: &str) -> PortableBackup {
@@ -178,7 +197,11 @@ impl LegacyKeysImport {
             source: Some("legacy-keys".into()),
             cyime_version: Some(version.to_string()),
             created_at: Some(now_rfc3339()),
-            legacy: Some(PortableLegacy { cyime_keys: Some(self.cyime_keys), ignored: self.ignored, unknown: BTreeMap::new() }),
+            legacy: Some(PortableLegacy {
+                cyime_keys: Some(self.cyime_keys),
+                ignored: self.ignored,
+                unknown: BTreeMap::new(),
+            }),
             ..PortableBackup::default()
         }
     }
@@ -203,234 +226,192 @@ pub fn record_legacy_keys(paths: &XdgPaths, bytes: &[u8]) -> Result<PortableLega
     Ok(legacy)
 }
 
-fn looks_like_legacy_keys(value: &Value) -> bool {
-    let Some(obj) = value.as_object() else {
-        return false;
+fn settings_text(value: &Value) -> Result<String, BackupError> {
+    let text = if value.get("format").is_some() || value.get("toml").is_some() {
+        if value.get("format").and_then(Value::as_str) != Some(SETTINGS_FORMAT) {
+            return Err(BackupError::UnsupportedPortable(
+                "unknown settings wrapper".into(),
+            ));
+        }
+        value
+            .get("toml")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                BackupError::UnsupportedPortable("settings.toml must be a string".into())
+            })?
+            .to_owned()
+    } else {
+        toml_text_from_json(value).map_err(BackupError::UnsupportedPortable)?
     };
-    if obj.get("kind").and_then(|k| k.as_str()) == Some(PORTABLE_KIND) {
-        return false;
+    crate::util::validate_settings(text.as_bytes())?;
+    Ok(text)
+}
+
+/// Detect JSON from the payload, including older extensionless exports.
+pub(crate) fn read_json(path: &std::path::Path) -> Result<Option<Vec<u8>>, BackupError> {
+    use std::io::{Read, Seek};
+    let mut f = std::io::BufReader::new(fs::File::open(path)?);
+    let first = f
+        .by_ref()
+        .bytes()
+        .find(|c| !matches!(c, Ok(b) if b.is_ascii_whitespace()))
+        .transpose()?;
+    if first != Some(b'{') {
+        return Ok(None);
     }
-    !obj.is_empty()
+    f.rewind()?;
+    Ok(Some(crate::util::read_limited(
+        &mut f,
+        crate::full::MAX_UNCOMPRESSED,
+    )?))
 }
 
-struct PortableOp {
-    label: String,
-    target: std::path::PathBuf,
-    bytes: Vec<u8>,
+pub(crate) fn decode(bytes: &[u8], version: &str) -> Result<PortableBackup, BackupError> {
+    let value: Value = serde_json::from_slice(bytes)
+        .map_err(|e| BackupError::UnsupportedPortable(format!("not valid JSON: {e}")))?;
+    match value.get("kind") {
+        Some(kind) if kind == PORTABLE_KIND => PortableBackup::from_value(&value),
+        Some(kind) if kind == "cyime-keys" => {
+            Ok(LegacyKeysImport::parse(bytes)?.into_portable(version))
+        }
+        None if value.get("keys").is_some()
+            || LEGACY_IGNORED.iter().any(|k| value.get(k).is_some()) =>
+        {
+            Ok(LegacyKeysImport::parse(bytes)?.into_portable(version))
+        }
+        _ => Err(BackupError::UnsupportedPortable(
+            "unrecognized backup kind".into(),
+        )),
+    }
 }
 
-/// Import portable backup bytes, or a legacy `.cyime-keys.json`.
 pub fn import_portable_bytes(
     paths: &XdgPaths,
     version: &str,
     bytes: &[u8],
     mode: ConflictMode,
 ) -> Result<RestoreReport, BackupError> {
-    let value: Value = serde_json::from_slice(bytes)
-        .map_err(|e| BackupError::UnsupportedPortable(format!("not valid JSON: {e}")))?;
-    if value.get("kind").and_then(|k| k.as_str()) == Some(PORTABLE_KIND) {
-        let portable = PortableBackup::from_value(&value)?;
-        return import_portable_data(paths, version, &portable, mode);
-    }
-    if looks_like_legacy_keys(&value) {
-        let import = LegacyKeysImport::parse(bytes)?;
-        let mut report = RestoreReport::default();
-        ensure_dir_700(&paths.state_dir())?;
-        let legacy = import.into_portable(version).legacy.expect("legacy section is set");
-        let data = serde_json::to_vec_pretty(&legacy)
-            .map_err(|e| BackupError::UnsupportedPortable(e.to_string()))?;
-        ensure_dir_700(&paths.backups_dir())?;
-        let safety = paths
-            .backups_dir()
-            .join(format!("pre-portable-{}.zip", crate::util::now_millis()));
-        create_full_backup(paths, version, BackupScope::All, &safety)?;
-        write_file_600(&legacy_record_path(paths), &data)?;
-        report.restored_files.push("legacy/cyime-keys.json (recorded as ignored legacy data)".into());
-        for item in &legacy.ignored {
-            report.skipped_files.push(item.clone());
-        }
-        return Ok(report);
-    }
-    Err(BackupError::UnsupportedPortable(
-        "JSON object is neither a cyime-portable backup nor a .cyime-keys.json".into(),
-    ))
+    restore_bytes(paths, version, bytes, mode, false)
 }
 
-fn import_portable_data(
+pub(crate) fn restore_bytes(
     paths: &XdgPaths,
     version: &str,
-    portable: &PortableBackup,
+    bytes: &[u8],
     mode: ConflictMode,
+    dry_run: bool,
 ) -> Result<RestoreReport, BackupError> {
-    let settings_only = matches!(mode, ConflictMode::SettingsOnly);
-    let merge = matches!(mode, ConflictMode::Merge);
-    let mut report = RestoreReport::default();
-    let mut ops: Vec<PortableOp> = Vec::new();
-
-    // settings -> config.toml
-    if let Some(settings) = &portable.settings {
-        let incoming = if let Some(toml_text) = unwrap_toml(&serde_json::to_vec(settings).unwrap_or_default()) {
-            Some(toml_text)
-        } else {
-            toml_text_from_json(settings).ok()
-        };
-        match incoming {
-            Some(text) => {
-                let target = paths.config_file();
-                if is_symlink(&target) {
-                    report.conflicts.push(format!(
-                        "settings: target {} is a symbolic link; skipped",
-                        target.display()
-                    ));
-                    report.skipped_files.push("settings".into());
-                } else {
-                    if target.exists() {
-                        report.conflicts.push(format!("settings: target {} already exists", target.display()));
-                    }
-                    let bytes = if merge {
-                        let existing = match fs::read_to_string(&target) {
-                            Ok(text) => text,
-                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-                            Err(e) => return Err(BackupError::Io(e)),
-                        };
-                        merge_toml_texts(&existing, &text)
-                            .map_err(|e| BackupError::UnsupportedPortable(format!("settings: {e}")))?
-                            .into_bytes()
-                    } else {
-                        text.into_bytes()
-                    };
-                    ops.push(PortableOp { label: "settings".into(), target, bytes });
-                }
-            }
-            None => {
-                report.conflicts.push("settings: section is not a JSON object compatible with TOML".into());
-                report.skipped_files.push("settings".into());
-            }
-        }
-    } else if let Some(legacy_settings) = portable.unknown.get("settings_legacy") {
-        let _ = legacy_settings;
-    }
-
-    if !settings_only {
-        // speech_tuning -> speech_tuning/speech_tuning.json
-        if let Some(speech) = &portable.speech_tuning {
-            let target = paths.speech_tuning_dir().join("speech_tuning.json");
-            let exists = target.exists();
-            if exists {
-                report.conflicts.push(format!("speech_tuning: target {} already exists", target.display()));
-                if merge {
-                    report.skipped_files.push("speech_tuning".into());
-                } else {
-                    ops.push(PortableOp {
-                        label: "speech_tuning".into(),
-                        target,
-                        bytes: serde_json::to_vec_pretty(speech)
-                            .map_err(|e| BackupError::UnsupportedPortable(e.to_string()))?,
-                    });
-                }
-            } else {
-                ops.push(PortableOp {
-                    label: "speech_tuning".into(),
-                    target,
-                    bytes: serde_json::to_vec_pretty(speech)
-                        .map_err(|e| BackupError::UnsupportedPortable(e.to_string()))?,
-                });
-            }
-        }
-
-        // user_dict -> user_dict.json
-        if let Some(dict) = &portable.user_dict {
-            let target = paths.data_dir().join("user_dict.json");
-            let exists = target.exists();
-            if exists {
-                report.conflicts.push(format!("user_dict: target {} already exists", target.display()));
-                if merge {
-                    report.skipped_files.push("user_dict".into());
-                } else {
-                    ops.push(PortableOp {
-                        label: "user_dict".into(),
-                        target,
-                        bytes: serde_json::to_vec_pretty(dict)
-                            .map_err(|e| BackupError::UnsupportedPortable(e.to_string()))?,
-                    });
-                }
-            } else {
-                ops.push(PortableOp {
-                    label: "user_dict".into(),
-                    target,
-                    bytes: serde_json::to_vec_pretty(dict)
-                        .map_err(|e| BackupError::UnsupportedPortable(e.to_string()))?,
-                });
-            }
-        }
-    }
-
-    // legacy section is recorded but never applied; write it after the safety backup.
-    let legacy_record_bytes = if let Some(legacy) = &portable.legacy {
-        let data = serde_json::to_vec_pretty(legacy)
-            .map_err(|e| BackupError::UnsupportedPortable(e.to_string()))?;
-        report.skipped_files.push("legacy".into());
-        Some(data)
-    } else {
-        None
+    let data = decode(bytes, version)?;
+    let mut report = RestoreReport {
+        dry_run,
+        ..Default::default()
     };
-    for key in portable.unknown.keys() {
-        report.skipped_files.push(format!("unknown:{key}"));
+    let mut ops = Vec::new();
+    if let Some(settings) = &data.settings {
+        let target = paths.config_file();
+        if target.try_exists()? {
+            report.conflicts.push(format!(
+                "settings: target {} already exists",
+                target.display()
+            ));
+        }
+        ops.push(Change {
+            label: "settings".into(),
+            target,
+            content: transaction::settings(paths, settings_text(settings)?, mode)?,
+        });
     }
-
-    if !ops.is_empty() || legacy_record_bytes.is_some() {
-        ensure_dir_700(&paths.backups_dir())?;
-        let safety = paths
-            .backups_dir()
-            .join(format!("pre-portable-{}.zip", crate::util::now_millis()));
-        create_full_backup(paths, version, BackupScope::All, &safety)?;
-    }
-    for op in ops {
-        if is_symlink(&op.target) {
-            report.conflicts.push(format!("{}: target is a symbolic link; skipped", op.label));
+    let legacy = data
+        .legacy
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|e| BackupError::UnsupportedPortable(e.to_string()))?;
+    for (label, value, target) in [
+        (
+            "speech_tuning",
+            data.speech_tuning,
+            paths.speech_tuning_dir().join("speech_tuning.json"),
+        ),
+        (
+            "user_dict",
+            data.user_dict,
+            paths.data_dir().join("user_dict.json"),
+        ),
+        ("legacy", legacy, legacy_record_path(paths)),
+    ] {
+        let Some(value) = value else { continue };
+        if mode == ConflictMode::SettingsOnly {
+            report.skipped_files.push(label.into());
             continue;
         }
-        if let Some(parent) = op.target.parent() {
-            ensure_dir_700(parent)?;
+        if target.try_exists()? {
+            report.conflicts.push(format!(
+                "{label}: target {} already exists",
+                target.display()
+            ));
+            if mode == ConflictMode::Merge {
+                report.skipped_files.push(label.into());
+                continue;
+            }
         }
-        write_file_600(&op.target, &op.bytes)?;
-        report.restored_files.push(op.label);
+        let content = Content::Bytes(
+            serde_json::to_vec_pretty(&value)
+                .map_err(|e| BackupError::UnsupportedPortable(e.to_string()))?,
+        );
+        ops.push(Change {
+            label: label.into(),
+            target,
+            content,
+        });
     }
-    if let Some(data) = &legacy_record_bytes {
-        ensure_dir_700(&paths.state_dir())?;
-        write_file_600(&legacy_record_path(paths), data)?;
+    for key in data.unknown.keys() {
+        report.skipped_files.push(format!("unknown:{key}"));
     }
+    transaction::apply(paths, version, "pre-portable", ops, &mut report)?;
     Ok(report)
 }
 
-/// Snapshot the current desktop data into a `PortableBackup` structure.
-pub fn export_portable_data(paths: &XdgPaths, version: &str) -> Result<PortableBackup, BackupError> {
+pub fn export_portable_data(
+    paths: &XdgPaths,
+    version: &str,
+) -> Result<PortableBackup, BackupError> {
+    export_selected(
+        paths,
+        version,
+        crate::Selection::new(Some(BackupScope::All), &Default::default())?,
+    )
+}
+
+fn json_file<T: serde::de::DeserializeOwned>(
+    path: &std::path::Path,
+) -> Result<Option<T>, BackupError> {
+    optional_file(path)?
+        .map(|b| serde_json::from_slice(&b))
+        .transpose()
+        .map_err(|e| BackupError::UnsupportedPortable(format!("{}: {e}", path.display())))
+}
+
+pub(crate) fn export_selected(
+    paths: &XdgPaths,
+    version: &str,
+    selected: crate::Selection,
+) -> Result<PortableBackup, BackupError> {
     let mut out = PortableBackup {
-        kind: PORTABLE_KIND.to_string(),
-        schema: PORTABLE_SCHEMA,
         source: Some("cyime-linux".into()),
         cyime_version: Some(version.to_string()),
         created_at: Some(now_rfc3339()),
         ..PortableBackup::default()
     };
-
-    if let Ok(text) = fs::read_to_string(paths.config_file()) {
+    if selected.settings {
+        let text = crate::util::settings_snapshot(paths)?;
         out.settings = Some(serde_json::json!({ "format": SETTINGS_FORMAT, "toml": text }));
     }
-    if let Ok(bytes) = fs::read(paths.speech_tuning_dir().join("speech_tuning.json")) {
-        if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
-            out.speech_tuning = Some(value);
-        }
+    if selected.speech {
+        out.speech_tuning = json_file(&paths.speech_tuning_dir().join("speech_tuning.json"))?;
     }
-    if let Ok(bytes) = fs::read(paths.data_dir().join("user_dict.json")) {
-        if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
-            out.user_dict = Some(value);
-        }
-    }
-    if let Ok(bytes) = fs::read(legacy_record_path(paths)) {
-        if let Ok(legacy) = serde_json::from_slice::<PortableLegacy>(&bytes) {
-            out.legacy = Some(legacy);
-        }
+    if selected.rime {
+        out.user_dict = json_file(&paths.data_dir().join("user_dict.json"))?;
+        out.legacy = json_file(&legacy_record_path(paths))?;
     }
     Ok(out)
 }

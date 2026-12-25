@@ -3,11 +3,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use cyime_protocol::{BackupFileEntry, BackupReport, BackupScope, RestoreReport, VerifyReport, XdgPaths};
+use cyime_protocol::{
+    BackupFileEntry, BackupReport, BackupScope, RestoreReport, VerifyReport, XdgPaths,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -15,21 +17,27 @@ use walkdir::WalkDir;
 
 use crate::util::{
     ensure_dir_700, is_symlink, is_userdb_lock, is_userdb_path, looks_like_android_prefs,
-    merge_toml_texts, now_millis, now_rfc3339, parse_toml_table, safe_archive_name,
-    sha256_and_len, target_under, toml_text_from_json, unwrap_toml, wrap_toml, write_file_600,
-    write_file_600_from, SETTINGS_FORMAT,
+    now_millis, now_rfc3339, optional_file, safe_archive_name, sha256_and_len, target_under,
+    toml_text_from_json, unwrap_toml, wrap_toml, SETTINGS_FORMAT,
 };
-use crate::{BackupError, ConflictMode};
+use crate::{
+    transaction::{self, Change, Content},
+    BackupError, ConflictMode, Selection,
+};
 
 pub const FORMAT_VERSION: u32 = 2;
 pub const META_PREFIX: &str = "_xime_backup/";
 pub const MANIFEST_ENTRY: &str = "_xime_backup/manifest.json";
 pub const SETTINGS_ENTRY: &str = "_xime_backup/settings.json";
 pub const USERDB_ENTRY: &str = "_xime_backup/userdb.json";
+pub const DICT_ENTRY: &str = "_xime_backup/user_dict.json";
+pub const LEGACY_RECORD_ENTRY: &str = "_xime_backup/portable-legacy.json";
 pub const SPEECH_PREFIX: &str = "_xime_backup/speech_tuning/";
 const LEGACY_PLUGINS_ENTRY: &str = "_xime_backup/plugins.json";
 const LEGACY_CLIPBOARD_ENTRY: &str = "_xime_backup/clipboard.json";
 const LEGACY_PLUGINS_PREFIX: &str = "_xime_backup/plugins/";
+
+type FileStamp = (u64, i64, i64, u64);
 
 pub const MAX_ENTRIES: usize = 4096;
 pub const MAX_UNCOMPRESSED: u64 = 256 * 1024 * 1024;
@@ -64,7 +72,12 @@ pub struct UserdbInfo {
 
 impl Default for UserdbInfo {
     fn default() -> Self {
-        Self { engine: default_userdb_engine(), format_version: 1, min_compatible: 1, schemas: Vec::new() }
+        Self {
+            engine: default_userdb_engine(),
+            format_version: 1,
+            min_compatible: 1,
+            schemas: Vec::new(),
+        }
     }
 }
 
@@ -75,7 +88,11 @@ pub struct FullManifest {
     pub format: u32,
     #[serde(default)]
     pub cyime_version: String,
-    #[serde(default, rename = "versionName", skip_serializing_if = "String::is_empty")]
+    #[serde(
+        default,
+        rename = "versionName",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub version_name: String,
     #[serde(default)]
     pub created_at: String,
@@ -107,47 +124,108 @@ pub fn scope_name(scope: &BackupScope) -> &'static str {
     }
 }
 
-fn scope_includes(scope: &BackupScope, part: &str) -> bool {
-    match scope {
-        BackupScope::All => true,
-        BackupScope::Settings => part == "settings",
-        BackupScope::RimeUser => part == "rime",
-        BackupScope::SpeechConfig => part == "speech",
-        BackupScope::Models => false,
+/// A closed snapshot. Data is bounded by MAX_UNCOMPRESSED and is never
+/// re-opened while writing the archive or generating its manifest.
+#[derive(Default)]
+struct Snapshot {
+    entries: BTreeMap<String, Vec<u8>>,
+    size: u64,
+}
+
+impl Snapshot {
+    fn add(&mut self, name: &str, bytes: Vec<u8>) -> Result<(), BackupError> {
+        if !safe_archive_name(name) || name == MANIFEST_ENTRY || self.entries.contains_key(name) {
+            return Err(BackupError::UnsafeEntry(name.to_owned()));
+        }
+        if self.entries.len() + 2 > MAX_ENTRIES {
+            return Err(BackupError::TooManyEntries {
+                actual: self.entries.len() + 2,
+                limit: MAX_ENTRIES,
+            });
+        }
+        if bytes.len() as u64 > MAX_ENTRY_BYTES {
+            return Err(BackupError::TooLarge {
+                actual: bytes.len() as u64,
+                limit: MAX_ENTRY_BYTES,
+            });
+        }
+        self.size += bytes.len() as u64;
+        if self.size > MAX_UNCOMPRESSED {
+            return Err(BackupError::TooLarge {
+                actual: self.size,
+                limit: MAX_UNCOMPRESSED,
+            });
+        }
+        self.entries.insert(name.to_owned(), bytes);
+        Ok(())
     }
-}
 
-fn scopes_for(scope: &BackupScope) -> Vec<String> {
-    match scope {
-        BackupScope::All => ["settings", "rime_user", "speech_config"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-        other => vec![scope_name(other).to_string()],
+    fn directory(&mut self, root: &Path, prefix: &str) -> Result<(), BackupError> {
+        // Compare the entire file set and inode/ctime/size across both ends of
+        // the read, including multi-file LevelDB updates and atomic renames.
+        let scan = || -> Result<BTreeMap<String, FileStamp>, BackupError> {
+            use std::os::unix::fs::MetadataExt;
+            let mut stamps = BTreeMap::new();
+            if !root.try_exists()? {
+                return Ok(stamps);
+            }
+            if is_symlink(root) || !root.is_dir() {
+                return Err(BackupError::UnsafeEntry(root.display().to_string()));
+            }
+            for entry in WalkDir::new(root).follow_links(false) {
+                let entry = entry.map_err(io::Error::other)?;
+                if !entry.file_type().is_file() {
+                    continue;
+                }
+                let path = entry.path().strip_prefix(root).expect("walked under root");
+                let name = path
+                    .to_str()
+                    .ok_or_else(|| BackupError::UnsafeEntry(path.display().to_string()))?;
+                if prefix.is_empty() && is_userdb_lock(name) {
+                    continue;
+                }
+                if !safe_archive_name(name) || (prefix.is_empty() && name.starts_with(META_PREFIX))
+                {
+                    return Err(BackupError::UnsafeEntry(name.into()));
+                }
+                let meta = fs::symlink_metadata(entry.path())?;
+                stamps.insert(
+                    name.to_owned(),
+                    (meta.ino(), meta.ctime(), meta.ctime_nsec(), meta.len()),
+                );
+                if stamps.len() > MAX_ENTRIES {
+                    return Err(BackupError::TooManyEntries {
+                        actual: stamps.len(),
+                        limit: MAX_ENTRIES,
+                    });
+                }
+            }
+            Ok(stamps)
+        };
+        let initial = scan()?;
+        for key in initial.keys() {
+            let bytes = optional_file(&root.join(key))?
+                .ok_or_else(|| BackupError::MissingEntry(key.clone()))?;
+            self.add(&format!("{prefix}{key}"), bytes)?;
+        }
+        if scan()? != initial {
+            return Err(io::Error::other(format!(
+                "{} changed during backup, please retry",
+                root.display()
+            ))
+            .into());
+        }
+        Ok(())
     }
-}
-
-enum EntryData {
-    Bytes(Vec<u8>),
-    File(PathBuf),
-}
-
-struct EntrySource {
-    arc: String,
-    data: EntryData,
-}
-
-fn zip_io(e: zip::result::ZipError) -> BackupError {
-    BackupError::Io(io::Error::other(format!("zip error: {e}")))
 }
 
 /// Read local userdb format information from `<rime_user_dir>/userdb.json` (defaults 1/1).
 pub fn read_local_userdb_info(paths: &XdgPaths) -> UserdbInfo {
     let path = paths.rime_user_dir().join("userdb.json");
-    match fs::read(&path).ok().and_then(|b| serde_json::from_slice::<UserdbInfo>(&b).ok()) {
-        Some(info) => info,
-        None => UserdbInfo::default(),
-    }
+    fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<UserdbInfo>(&b).ok())
+        .unwrap_or_default()
 }
 
 /// Return a human-readable incompatibility reason when the archive's userdb format must
@@ -183,204 +261,152 @@ pub fn userdb_conflict(local: &UserdbInfo, archive: &UserdbInfo) -> Option<Strin
     None
 }
 
-fn add_dir_files(
-    base: &Path,
-    prefix: &str,
-    out: &mut Vec<EntrySource>,
-    skip: impl Fn(&str) -> bool,
-) -> Result<(), BackupError> {
-    if !base.is_dir() {
-        return Ok(());
-    }
-    let mut files = Vec::new();
-    for entry in WalkDir::new(base).follow_links(false) {
-        let entry = entry.map_err(|e| BackupError::Io(io::Error::other(e.to_string())))?;
-        if entry.file_type().is_file() {
-            files.push(entry.path().to_path_buf());
-        }
-    }
-    files.sort();
-    for path in files {
-        let rel = path
-            .strip_prefix(base)
-            .map_err(|e| BackupError::InvalidArchive(e.to_string()))?
-            .to_string_lossy()
-            .replace('\\', "/");
-        if skip(&rel) {
-            continue;
-        }
-        let arc = format!("{prefix}{rel}");
-        if !safe_archive_name(&arc) {
-            return Err(BackupError::UnsafeEntry(arc));
-        }
-        let len = fs::metadata(&path)?.len();
-        if len > MAX_ENTRY_BYTES {
-            return Err(BackupError::TooLarge { actual: len, limit: MAX_ENTRY_BYTES });
-        }
-        out.push(EntrySource { arc, data: EntryData::File(path) });
-    }
-    Ok(())
-}
-
-fn hash_file_stream(path: &Path) -> Result<(u64, String), BackupError> {
-    let mut file = File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut total: u64 = 0;
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        total = total.saturating_add(n as u64);
-        if total > MAX_ENTRY_BYTES {
-            return Err(BackupError::TooLarge { actual: total, limit: MAX_ENTRY_BYTES });
-        }
-        hasher.update(&buf[..n]);
-    }
-    Ok((total, format!("{:x}", hasher.finalize())))
-}
-
-/// Build and write the full backup archive. See the module docs in `lib.rs`.
 pub fn create_full_backup(
     paths: &XdgPaths,
     version: &str,
     scope: BackupScope,
     dest: &Path,
 ) -> Result<BackupReport, BackupError> {
-    if matches!(scope, BackupScope::Models) {
-        return Err(BackupError::UnsupportedScope(
-            "models are not included in full backups (reinstallable from the model catalog)".into(),
-        ));
-    }
-    let mut entries: Vec<EntrySource> = Vec::new();
-    let mut userdb_info: Option<UserdbInfo> = None;
+    let selection = Selection::new(Some(scope), &Default::default())?;
+    create_selected(paths, version, selection, dest, false)
+}
 
-    // Settings: config.toml wrapped losslessly as JSON.
-    if scope_includes(&scope, "settings") {
-        if let Ok(text) = fs::read_to_string(paths.config_file()) {
-            let _ = parse_toml_table(&text);
-            entries.push(EntrySource {
-                arc: SETTINGS_ENTRY.to_string(),
-                data: EntryData::Bytes(wrap_toml(SETTINGS_FORMAT, &text)),
-            });
+pub(crate) fn safety_copy(
+    paths: &XdgPaths,
+    version: &str,
+    prefix: &str,
+) -> Result<BackupReport, BackupError> {
+    ensure_dir_700(&paths.backups_dir())?;
+    let dest = paths
+        .backups_dir()
+        .join(format!("{prefix}-{}.zip", now_millis()));
+    create_selected(
+        paths,
+        version,
+        Selection::new(Some(BackupScope::All), &Default::default())?,
+        &dest,
+        true,
+    )
+}
+
+pub(crate) fn create_selected(
+    paths: &XdgPaths,
+    version: &str,
+    selected: Selection,
+    dest: &Path,
+    automatic: bool,
+) -> Result<BackupReport, BackupError> {
+    let mut snapshot = Snapshot::default();
+    if selected.settings {
+        let text = crate::util::settings_snapshot(paths)?;
+        snapshot.add(SETTINGS_ENTRY, wrap_toml(SETTINGS_FORMAT, &text))?;
+    }
+    if selected.speech {
+        snapshot.directory(&paths.speech_tuning_dir(), SPEECH_PREFIX)?;
+    }
+    let mut userdb = None;
+    if selected.rime {
+        snapshot.directory(&paths.rime_user_dir(), "")?;
+        let info: UserdbInfo = snapshot
+            .entries
+            .get("userdb.json")
+            .map(|bytes| serde_json::from_slice(bytes))
+            .transpose()
+            .map_err(|e| BackupError::InvalidManifest(e.to_string()))?
+            .unwrap_or_default();
+        snapshot.add(
+            USERDB_ENTRY,
+            serde_json::to_vec_pretty(&info)
+                .map_err(|e| BackupError::InvalidManifest(e.to_string()))?,
+        )?;
+        userdb = Some(info);
+        if let Some(bytes) = optional_file(&paths.data_dir().join("user_dict.json"))? {
+            snapshot.add(DICT_ENTRY, bytes)?;
+        }
+        if let Some(bytes) = optional_file(&crate::portable::legacy_record_path(paths))? {
+            snapshot.add(LEGACY_RECORD_ENTRY, bytes)?;
         }
     }
-
-    // Speech tuning: personal hotwords / dictation configuration (never voiceprints).
-    if scope_includes(&scope, "speech") {
-        add_dir_files(&paths.speech_tuning_dir(), SPEECH_PREFIX, &mut entries, |_| false)?;
-    }
-
-    // Rime user directory at the archive root (Android compatible).
-    if scope_includes(&scope, "rime") {
-        add_dir_files(&paths.rime_user_dir(), "", &mut entries, is_userdb_lock)?;
-        let info = read_local_userdb_info(paths);
-        let bytes = serde_json::to_vec_pretty(&info)
-            .map_err(|e| BackupError::InvalidManifest(e.to_string()))?;
-        entries.push(EntrySource { arc: USERDB_ENTRY.to_string(), data: EntryData::Bytes(bytes) });
-        userdb_info = Some(info);
-    }
-
-    if entries.len() + 1 > MAX_ENTRIES {
-        return Err(BackupError::TooManyEntries { actual: entries.len() + 1, limit: MAX_ENTRIES });
-    }
-    let mut seen = BTreeSet::new();
-    seen.insert(MANIFEST_ENTRY.to_string());
-    for e in &entries {
-        if !safe_archive_name(&e.arc) {
-            return Err(BackupError::UnsafeEntry(e.arc.clone()));
-        }
-        if !seen.insert(e.arc.clone()) {
-            return Err(BackupError::InvalidArchive(format!("duplicate archive entry '{}'", e.arc)));
-        }
-    }
-
-    // Compute the per-file manifest list (all payload entries; manifest itself excluded).
-    let mut files_meta: Vec<BackupFileEntry> = Vec::with_capacity(entries.len());
-    for e in &entries {
-        let (bytes_len, sha256) = match &e.data {
-            EntryData::Bytes(bytes) => sha256_and_len(bytes),
-            EntryData::File(path) => hash_file_stream(path)?,
-        };
-        files_meta.push(BackupFileEntry { path: e.arc.clone(), bytes: bytes_len, sha256 });
-    }
+    let files: Vec<_> = snapshot
+        .entries
+        .iter()
+        .map(|(path, bytes)| {
+            let (bytes, sha256) = sha256_and_len(bytes);
+            BackupFileEntry {
+                path: path.clone(),
+                bytes,
+                sha256,
+            }
+        })
+        .collect();
+    let scopes = selected.names();
+    let scope = match scopes.len() {
+        3 => "all".to_string(),
+        1 => scopes[0].clone(),
+        _ => "custom".to_string(),
+    };
     let manifest = FullManifest {
         app: "CyIME".into(),
         format: FORMAT_VERSION,
-        cyime_version: version.to_string(),
-        version_name: version.to_string(),
+        cyime_version: version.into(),
+        version_name: version.into(),
         created_at: now_rfc3339(),
         created_at_millis: now_millis(),
-        personal_data: true,
-        scope: scope_name(&scope).to_string(),
-        scopes: scopes_for(&scope),
-        files: Some(files_meta.clone()),
-        userdb: userdb_info,
+        personal_data: selected.rime || selected.speech,
+        scope,
+        scopes,
+        files: Some(files.clone()),
+        userdb,
         extra: BTreeMap::new(),
     };
     let manifest_bytes = serde_json::to_vec_pretty(&manifest)
         .map_err(|e| BackupError::InvalidManifest(e.to_string()))?;
-
-    // Write the ZIP into a temporary file next to `dest`, then persist atomically.
-    let parent = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
-    if !parent.as_os_str().is_empty() {
-        fs::create_dir_all(parent)?;
+    let temp = crate::util::export_temp(dest)?;
+    cyime_archive::write_snapshot(
+        temp.as_file(),
+        snapshot
+            .entries
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+            .chain(std::iter::once((MANIFEST_ENTRY, manifest_bytes.as_slice()))),
+    )?;
+    let checked = verify_archive(temp.path());
+    if !checked.ok {
+        return Err(BackupError::InvalidArchive(checked.problems.join(", ")));
     }
-    let temp = tempfile::Builder::new()
-        .prefix(".cyime-backup-")
-        .tempfile_in(parent)?;
-    {
-        let mut zw = zip::ZipWriter::new(temp.as_file());
-        let opts = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated)
-            .unix_permissions(0o600);
-        for e in &entries {
-            zw.start_file(e.arc.as_str(), opts).map_err(zip_io)?;
-            match &e.data {
-                EntryData::Bytes(bytes) => zw.write_all(bytes).map_err(BackupError::Io)?,
-                EntryData::File(path) => {
-                    let mut f = File::open(path)?;
-                    io::copy(&mut f, &mut zw).map_err(BackupError::Io)?;
-                }
-            }
-        }
-        zw.start_file(MANIFEST_ENTRY, opts).map_err(zip_io)?;
-        zw.write_all(&manifest_bytes).map_err(BackupError::Io)?;
-        zw.finish().map_err(zip_io)?;
-    }
-    {
-        let file = temp.as_file();
-        file.sync_all().map_err(BackupError::Io)?;
-        file.set_permissions(fs::Permissions::from_mode(0o600))
-            .map_err(BackupError::Io)?;
-    }
-    let _archive_file = temp.persist(dest).map_err(|e| BackupError::Io(e.error))?;
-    fs::set_permissions(dest, fs::Permissions::from_mode(0o600)).map_err(BackupError::Io)?;
-    let total_bytes = files_meta.iter().map(|f| f.bytes).sum();
+    let path = crate::util::publish(temp, dest, automatic)?;
     Ok(BackupReport {
-        archive_path: dest.display().to_string(),
+        archive_path: path.display().to_string(),
         manifest_version: FORMAT_VERSION,
-        files: files_meta,
-        total_bytes,
+        files,
+        total_bytes: snapshot.size,
     })
 }
 
 fn set_report(manifest_version: u32, checked_files: usize, problems: Vec<String>) -> VerifyReport {
-    VerifyReport { ok: problems.is_empty(), manifest_version, checked_files, problems }
+    VerifyReport {
+        ok: problems.is_empty(),
+        manifest_version,
+        checked_files,
+        problems,
+    }
 }
 
 fn hash_zip_entry(
-    zip: &mut zip::ZipArchive<File>,
+    zip: &mut cyime_archive::Archive,
     name: &str,
     total_hashed: &mut u64,
 ) -> Result<(u64, String), String> {
-    let mut entry = zip.by_name(name).map_err(|e| format!("cannot read entry: {e}"))?;
+    let mut entry = zip
+        .by_name(name)
+        .map_err(|e| format!("cannot read entry: {e}"))?;
     let mut hasher = Sha256::new();
     let mut count: u64 = 0;
     let mut buf = [0u8; 64 * 1024];
     loop {
-        let n = entry.read(&mut buf).map_err(|e| format!("read failed: {e}"))?;
+        let n = entry
+            .read(&mut buf)
+            .map_err(|e| format!("read failed: {e}"))?;
         if n == 0 {
             break;
         }
@@ -410,12 +436,15 @@ pub fn verify_archive(archive: &Path) -> VerifyReport {
         Ok(f) => f,
         Err(e) => return set_report(0, 0, vec![format!("cannot open archive: {e}")]),
     };
-    let mut zip = match zip::ZipArchive::new(file) {
+    let mut zip = match cyime_archive::Archive::new(file) {
         Ok(z) => z,
         Err(e) => return set_report(0, 0, vec![format!("not a valid ZIP archive: {e}")]),
     };
     if zip.len() > MAX_ENTRIES {
-        problems.push(format!("archive has {} entries, limit is {MAX_ENTRIES}", zip.len()));
+        problems.push(format!(
+            "archive has {} entries, limit is {MAX_ENTRIES}",
+            zip.len()
+        ));
     }
 
     let mut entries: BTreeSet<String> = BTreeSet::new();
@@ -435,19 +464,14 @@ pub fn verify_archive(archive: &Path) -> VerifyReport {
             unsafe_entries.insert(raw);
             continue;
         }
-        if let Some(mode) = entry.unix_mode() {
-            if mode & 0o170000 == 0o120000 {
-                problems.push(format!("unsafe archive entry (symbolic link): '{raw}'"));
-                unsafe_entries.insert(raw);
-                continue;
-            }
-        }
         if raw.ends_with('/') {
             continue;
         }
         let size = entry.size();
         if size > MAX_ENTRY_BYTES {
-            problems.push(format!("entry '{raw}' is {size} bytes (limit {MAX_ENTRY_BYTES})"));
+            problems.push(format!(
+                "entry '{raw}' is {size} bytes (limit {MAX_ENTRY_BYTES})"
+            ));
         }
         total_uncompressed = total_uncompressed.saturating_add(size);
         if !entries.insert(raw.clone()) {
@@ -468,27 +492,28 @@ pub fn verify_archive(archive: &Path) -> VerifyReport {
         }
     }
 
-    let manifest: FullManifest = if unsafe_entries.contains(MANIFEST_ENTRY) || !entries.contains(MANIFEST_ENTRY) {
-        problems.push("missing _xime_backup/manifest.json".into());
-        return set_report(0, 0, problems);
-    } else {
-        match zip.by_name(MANIFEST_ENTRY).and_then(|mut e| {
-            crate::util::read_limited(&mut e, MAX_MANIFEST_BYTES)
-                .map_err(zip::result::ZipError::Io)
-        }) {
-            Ok(buf) => match serde_json::from_slice::<FullManifest>(&buf) {
-                Ok(m) => m,
+    let manifest: FullManifest =
+        if unsafe_entries.contains(MANIFEST_ENTRY) || !entries.contains(MANIFEST_ENTRY) {
+            problems.push("missing _xime_backup/manifest.json".into());
+            return set_report(0, 0, problems);
+        } else {
+            match zip
+                .by_name(MANIFEST_ENTRY)
+                .and_then(|mut e| crate::util::read_limited(&mut e, MAX_MANIFEST_BYTES))
+            {
+                Ok(buf) => match serde_json::from_slice::<FullManifest>(&buf) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        problems.push(format!("manifest.json is invalid: {e}"));
+                        return set_report(0, 0, problems);
+                    }
+                },
                 Err(e) => {
-                    problems.push(format!("manifest.json is invalid: {e}"));
+                    problems.push(format!("cannot read manifest.json: {e}"));
                     return set_report(0, 0, problems);
                 }
-            },
-            Err(e) => {
-                problems.push(format!("cannot read manifest.json: {e}"));
-                return set_report(0, 0, problems);
             }
-        }
-    };
+        };
 
     if manifest.app != "CyIME" {
         problems.push(format!("unexpected backup app '{}'", manifest.app));
@@ -500,9 +525,10 @@ pub fn verify_archive(archive: &Path) -> VerifyReport {
         ));
         return set_report(manifest_version, 0, problems);
     }
-    if manifest.files.is_none() {
-        problems.push("manifest is missing the files checksum list; refusing unverified archive".into());
-        return set_report(manifest_version, 0, problems);
+    if (manifest.scope == "settings" || manifest.scopes.iter().any(|s| s == "settings"))
+        && !entries.contains(SETTINGS_ENTRY)
+    {
+        problems.push("missing settings payload".into());
     }
     if !problems.is_empty() {
         // Structural problems (size, ratio, duplicate/unsafe entries) abort before any
@@ -527,11 +553,17 @@ pub fn verify_archive(archive: &Path) -> VerifyReport {
                     problems.push(format!("manifest lists '{}' more than once", item.path));
                 }
                 if !entries.contains(&item.path) {
-                    problems.push(format!("missing archive entry listed in manifest: '{}'", item.path));
+                    problems.push(format!(
+                        "missing archive entry listed in manifest: '{}'",
+                        item.path
+                    ));
                     continue;
                 }
                 if unsafe_entries.contains(&item.path) {
-                    problems.push(format!("manifest lists unsafe archive entry '{}'", item.path));
+                    problems.push(format!(
+                        "manifest lists unsafe archive entry '{}'",
+                        item.path
+                    ));
                 }
             }
             for name in &entries {
@@ -539,7 +571,9 @@ pub fn verify_archive(archive: &Path) -> VerifyReport {
                     continue;
                 }
                 if !listed_set.contains(name) {
-                    problems.push(format!("extra archive entry not listed in manifest: '{name}'"));
+                    problems.push(format!(
+                        "extra archive entry not listed in manifest: '{name}'"
+                    ));
                 }
             }
             if !problems.is_empty() {
@@ -579,9 +613,13 @@ pub fn verify_archive(archive: &Path) -> VerifyReport {
 /// Safely extract every file entry into `dest` (a fresh temporary directory) with bounds.
 fn extract_archive(archive: &Path, dest: &Path) -> Result<(), BackupError> {
     let file = File::open(archive)?;
-    let mut zip = zip::ZipArchive::new(file).map_err(|e| BackupError::InvalidArchive(e.to_string()))?;
+    let mut zip = cyime_archive::Archive::new(file)
+        .map_err(|e| BackupError::InvalidArchive(e.to_string()))?;
     if zip.len() > MAX_ENTRIES {
-        return Err(BackupError::TooManyEntries { actual: zip.len(), limit: MAX_ENTRIES });
+        return Err(BackupError::TooManyEntries {
+            actual: zip.len(),
+            limit: MAX_ENTRIES,
+        });
     }
     let mut total: u64 = 0;
     let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -593,24 +631,27 @@ fn extract_archive(archive: &Path, dest: &Path) -> Result<(), BackupError> {
         if !safe_archive_name(&raw) {
             return Err(BackupError::UnsafeEntry(raw));
         }
-        if let Some(mode) = entry.unix_mode() {
-            if mode & 0o170000 == 0o120000 {
-                return Err(BackupError::UnsafeEntry(format!("{raw} (symbolic link)")));
-            }
-        }
         if raw.ends_with('/') {
             continue;
         }
         if !seen.insert(raw.clone()) {
-            return Err(BackupError::InvalidArchive(format!("duplicate entry '{raw}'")));
+            return Err(BackupError::InvalidArchive(format!(
+                "duplicate entry '{raw}'"
+            )));
         }
         let size = entry.size();
         if size > MAX_ENTRY_BYTES {
-            return Err(BackupError::TooLarge { actual: size, limit: MAX_ENTRY_BYTES });
+            return Err(BackupError::TooLarge {
+                actual: size,
+                limit: MAX_ENTRY_BYTES,
+            });
         }
         total = total.saturating_add(size);
         if total > MAX_UNCOMPRESSED {
-            return Err(BackupError::TooLarge { actual: total, limit: MAX_UNCOMPRESSED });
+            return Err(BackupError::TooLarge {
+                actual: total,
+                limit: MAX_UNCOMPRESSED,
+            });
         }
         let out_path = target_under(dest, &raw)?;
         if let Some(parent) = out_path.parent() {
@@ -626,7 +667,9 @@ fn extract_archive(archive: &Path, dest: &Path) -> Result<(), BackupError> {
         if copied != size {
             return Err(BackupError::CorruptEntry {
                 path: raw.clone(),
-                reason: format!("entry size mismatch while extracting (expected {size}, extracted {copied})"),
+                reason: format!(
+                    "entry size mismatch while extracting (expected {size}, extracted {copied})"
+                ),
             });
         }
     }
@@ -639,6 +682,7 @@ enum Route {
     SpeechFile(String),
     Rime(String),
     LegacyKeys,
+    DesktopFile,
     Skip(String),
 }
 
@@ -646,8 +690,14 @@ fn route_entry(rel: &str) -> Route {
     if rel == SETTINGS_ENTRY {
         return Route::Settings;
     }
-    if rel == LEGACY_PLUGINS_ENTRY || rel == LEGACY_CLIPBOARD_ENTRY || rel.starts_with(LEGACY_PLUGINS_PREFIX) {
+    if rel == LEGACY_PLUGINS_ENTRY
+        || rel == LEGACY_CLIPBOARD_ENTRY
+        || rel.starts_with(LEGACY_PLUGINS_PREFIX)
+    {
         return Route::RemovedFeature;
+    }
+    if rel == DICT_ENTRY || rel == LEGACY_RECORD_ENTRY {
+        return Route::DesktopFile;
     }
     if rel == USERDB_ENTRY {
         return Route::Skip("userdb metadata".into());
@@ -665,38 +715,12 @@ fn route_entry(rel: &str) -> Route {
     Route::Rime(rel.to_string())
 }
 
-struct ApplyOp {
-    arc: String,
-    target: PathBuf,
-    kind: ApplyKind,
-}
-
-enum ApplyKind {
-    WriteFile(PathBuf),
-    SettingsMerge { incoming: String },
-    SettingsReplace { incoming: String },
-}
-
-/// Restore a full backup archive. Nothing is written when `dry_run` is true. Before any
-/// non-dry-run restore, a safety backup of the current data is written to
-/// `<data_dir>/backups/pre-restore-<millis>.zip`.
 pub fn restore_full_backup(
     paths: &XdgPaths,
     version: &str,
     archive: &Path,
     dry_run: bool,
     mode: ConflictMode,
-) -> Result<RestoreReport, BackupError> {
-    restore_full_backup_inner(paths, version, archive, dry_run, mode, true)
-}
-
-fn restore_full_backup_inner(
-    paths: &XdgPaths,
-    version: &str,
-    archive: &Path,
-    dry_run: bool,
-    mode: ConflictMode,
-    create_safety: bool,
 ) -> Result<RestoreReport, BackupError> {
     ensure_dir_700(&paths.state_dir())?;
     // Snapshot the archive into a private temporary file so verification and extraction
@@ -734,7 +758,11 @@ fn restore_full_backup_inner(
     let manifest: FullManifest = serde_json::from_slice(&manifest_bytes)
         .map_err(|e| BackupError::InvalidManifest(e.to_string()))?;
 
-    let local_userdb = read_local_userdb_info(paths);
+    let local_userdb = optional_file(&paths.rime_user_dir().join("userdb.json"))?
+        .map(|b| serde_json::from_slice(&b))
+        .transpose()
+        .map_err(|e| BackupError::InvalidManifest(e.to_string()))?
+        .unwrap_or_default();
     let incoming_userdb = manifest.userdb.clone().unwrap_or_else(|| {
         fs::read(work.path().join(USERDB_ENTRY))
             .ok()
@@ -743,7 +771,10 @@ fn restore_full_backup_inner(
     });
     let userdb_conflict_msg = userdb_conflict(&local_userdb, &incoming_userdb);
 
-    let mut report = RestoreReport { dry_run, ..Default::default() };
+    let mut report = RestoreReport {
+        dry_run,
+        ..Default::default()
+    };
     if let Some(msg) = &userdb_conflict_msg {
         report.conflicts.push(format!("userdb: {msg}"));
     }
@@ -764,8 +795,9 @@ fn restore_full_backup_inner(
     }
     extracted.sort_by(|a, b| a.0.cmp(&b.0));
 
-    let mut ops: Vec<ApplyOp> = Vec::new();
-    let mut legacy_records: Vec<Vec<u8>> = Vec::new();
+    let mut ops: Vec<Change> = Vec::new();
+    let has_legacy_record = work.path().join(LEGACY_RECORD_ENTRY).is_file();
+    let mut legacy = None;
     for (rel, path) in &extracted {
         if rel == MANIFEST_ENTRY {
             continue;
@@ -779,16 +811,32 @@ fn restore_full_backup_inner(
                 ));
             }
             Route::LegacyKeys => {
-                // Old `.cyime-keys.json` from an Android backup: keep the record, never
-                // apply phone keyboard geometry or gestures. Validation happens during
-                // planning; the state file is only written after the dry-run check.
-                let bytes = fs::read(path)?;
-                crate::portable::LegacyKeysImport::parse(&bytes)?;
-                legacy_records.push(bytes);
                 report.skipped_files.push(rel.clone());
+                if mode == ConflictMode::SettingsOnly || has_legacy_record {
+                    continue;
+                }
+                let data = crate::portable::LegacyKeysImport::parse(&fs::read(path)?)?
+                    .into_portable(version)
+                    .legacy;
+                legacy = Some(
+                    serde_json::to_vec_pretty(&data)
+                        .map_err(|e| BackupError::InvalidManifest(e.to_string()))?,
+                );
                 report
                     .conflicts
-                    .push(format!("{rel}: legacy keyboard settings are kept as ignored legacy data"));
+                    .push(format!("{rel}: ignored legacy keyboard settings"));
+            }
+            Route::DesktopFile => {
+                if mode == ConflictMode::SettingsOnly {
+                    report.skipped_files.push(rel.clone());
+                    continue;
+                }
+                let target = if rel == DICT_ENTRY {
+                    paths.data_dir().join("user_dict.json")
+                } else {
+                    crate::portable::legacy_record_path(paths)
+                };
+                plan_plain_file(rel, target, path.clone(), mode, &mut ops, &mut report);
             }
             Route::Settings => {
                 let bytes = fs::read(path)?;
@@ -802,10 +850,15 @@ fn restore_full_backup_inner(
                         report.skipped_files.push(rel.clone());
                         None
                     }
-                    None => match serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| toml_text_from_json(&v).ok()) {
+                    None => match serde_json::from_slice::<Value>(&bytes)
+                        .ok()
+                        .and_then(|v| toml_text_from_json(&v).ok())
+                    {
                         Some(text) => Some(text),
                         None => {
-                            report.conflicts.push(format!("{rel}: unrecognised settings format; skipped"));
+                            report
+                                .conflicts
+                                .push(format!("{rel}: unrecognised settings format; skipped"));
                             report.skipped_files.push(rel.clone());
                             None
                         }
@@ -814,21 +867,15 @@ fn restore_full_backup_inner(
                 if let Some(incoming) = incoming {
                     let exists = target.exists();
                     if exists {
-                        report.conflicts.push(format!("{rel}: target {} already exists", target.display()));
+                        report
+                            .conflicts
+                            .push(format!("{rel}: target {} already exists", target.display()));
                     }
-                    if matches!(mode, ConflictMode::Merge) {
-                        ops.push(ApplyOp {
-                            arc: rel.clone(),
-                            target,
-                            kind: ApplyKind::SettingsMerge { incoming },
-                        });
-                    } else {
-                        ops.push(ApplyOp {
-                            arc: rel.clone(),
-                            target,
-                            kind: ApplyKind::SettingsReplace { incoming },
-                        });
-                    }
+                    ops.push(Change {
+                        label: rel.clone(),
+                        target,
+                        content: transaction::settings(paths, incoming, mode)?,
+                    });
                 }
             }
             Route::SpeechFile(rest) => {
@@ -837,7 +884,7 @@ fn restore_full_backup_inner(
                     continue;
                 }
                 let target = target_under(&paths.speech_tuning_dir(), &rest)?;
-                plan_plain_file(rel, target, path.clone(), mode, &mut ops, &mut report, "speech_tuning");
+                plan_plain_file(rel, target, path.clone(), mode, &mut ops, &mut report);
             }
             Route::Rime(rest) => {
                 if matches!(mode, ConflictMode::SettingsOnly) {
@@ -855,114 +902,19 @@ fn restore_full_backup_inner(
                     continue;
                 }
                 let target = target_under(&paths.rime_user_dir(), &rest)?;
-                plan_plain_file(rel, target, path.clone(), mode, &mut ops, &mut report, "rime");
+                plan_plain_file(rel, target, path.clone(), mode, &mut ops, &mut report);
             }
         }
     }
 
-    if dry_run {
-        report.restored_files.extend(ops.iter().map(|op| op.arc.clone()));
-        return Ok(report);
+    if let Some(data) = legacy {
+        ops.push(Change {
+            label: "legacy".into(),
+            target: crate::portable::legacy_record_path(paths),
+            content: Content::Bytes(data),
+        });
     }
-
-    let legacy_target = crate::portable::legacy_record_path(paths);
-    let legacy_change = !legacy_records.is_empty();
-    let legacy_prev = if legacy_change {
-        match fs::read(&legacy_target) {
-            Ok(bytes) => Some(bytes),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(BackupError::Io(e)),
-        }
-    } else {
-        None
-    };
-
-    let safety = if create_safety && (!ops.is_empty() || legacy_change) {
-        // Safety backup of the current data before touching anything.
-        ensure_dir_700(&paths.backups_dir())?;
-        let safety = paths.backups_dir().join(format!("pre-restore-{}.zip", now_millis()));
-        create_full_backup(paths, version, BackupScope::All, &safety)?;
-        Some(safety)
-    } else {
-        None
-    };
-
-    let mut created_targets: Vec<PathBuf> = Vec::new();
-    let apply_result = (|| -> Result<(), BackupError> {
-        for op in &ops {
-            if is_symlink(&op.target) {
-                report.skipped_files.push(op.arc.clone());
-                report.conflicts.push(format!("{}: target is a symbolic link; skipped", op.arc));
-                continue;
-            }
-            let existed = match fs::symlink_metadata(&op.target) {
-                Ok(_) => true,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-                Err(e) => return Err(BackupError::Io(e)),
-            };
-            match &op.kind {
-                ApplyKind::WriteFile(source) => {
-                    write_file_600_from(source, &op.target)?;
-                }
-                ApplyKind::SettingsMerge { incoming } => {
-                    let existing = match fs::read_to_string(&op.target) {
-                        Ok(text) => text,
-                        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-                        Err(e) => return Err(BackupError::Io(e)),
-                    };
-                    let merged = merge_toml_texts(&existing, incoming)
-                        .map_err(|e| BackupError::InvalidManifest(format!("{}: {e}", op.arc)))?;
-                    write_file_600(&op.target, merged.as_bytes())?;
-                }
-                ApplyKind::SettingsReplace { incoming } => {
-                    write_file_600(&op.target, incoming.as_bytes())?;
-                }
-            }
-            if !existed {
-                created_targets.push(op.target.clone());
-            }
-            report.restored_files.push(op.arc.clone());
-        }
-        if legacy_change {
-            for bytes in &legacy_records {
-                crate::portable::record_legacy_keys(paths, bytes)?;
-            }
-        }
-        Ok(())
-    })();
-
-    if let Err(err) = apply_result {
-        if let Some(safety) = &safety {
-            if let Err(rollback_err) = restore_full_backup_inner(
-                paths,
-                version,
-                safety,
-                false,
-                ConflictMode::Replace,
-                false,
-            ) {
-                eprintln!("cyime-backup: restore rollback failed: {rollback_err}");
-            }
-        }
-        if legacy_change {
-            match &legacy_prev {
-                Some(bytes) => {
-                    let _ = write_file_600(&legacy_target, bytes);
-                }
-                None => {
-                    let _ = fs::remove_file(&legacy_target);
-                }
-            }
-        }
-        for target in created_targets.iter().rev() {
-            if let Ok(meta) = fs::symlink_metadata(target) {
-                if meta.is_file() && !meta.file_type().is_symlink() {
-                    let _ = fs::remove_file(target);
-                }
-            }
-        }
-        return Err(err);
-    }
+    transaction::apply(paths, version, "pre-restore", ops, &mut report)?;
     Ok(report)
 }
 
@@ -971,24 +923,22 @@ fn plan_plain_file(
     target: PathBuf,
     source: PathBuf,
     mode: ConflictMode,
-    ops: &mut Vec<ApplyOp>,
+    ops: &mut Vec<Change>,
     report: &mut RestoreReport,
-    base_label: &str,
 ) {
     let exists = target.exists();
     if exists {
-        report.conflicts.push(format!("{arc}: target {} already exists", target.display()));
+        report
+            .conflicts
+            .push(format!("{arc}: target {} already exists", target.display()));
         if matches!(mode, ConflictMode::Merge) {
             report.skipped_files.push(arc.to_string());
             return;
         }
     }
-    let _ = base_label;
-    ops.push(ApplyOp { arc: arc.to_string(), target, kind: ApplyKind::WriteFile(source) });
-}
-
-impl From<zip::result::ZipError> for BackupError {
-    fn from(e: zip::result::ZipError) -> Self {
-        zip_io(e)
-    }
+    ops.push(Change {
+        label: arc.to_string(),
+        target,
+        content: Content::File(source),
+    });
 }

@@ -15,9 +15,9 @@ if [ "$1" = "configure" ]; then
 CyIME 已安装。
   - Fcitx5 输入法已注册（UniqueName=cyime）。
   - 用户级后台服务：systemctl --user enable --now cyime-daemon.service
-  - 或由 Fcitx5 拉起守护进程：cyime daemon
+  - 也可手动运行 cyime daemon
   - 重新加载 Fcitx5：fcitx5-remote -r
-  - 控制中心：cyime control-center
+  - 控制中心使用 cyime-control-center 启动
 EOF
 fi
 

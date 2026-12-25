@@ -112,23 +112,32 @@ fn url_host_is_local(host: &str) -> bool {
 /// Resolve and validate one redirect hop. Rejects non-HTTP(S) targets, HTTPS downgrades,
 /// embedded credentials, and redirects from a public host into a local/private network.
 fn validate_redirect(current: &str, location: &str) -> Result<String, DownloadError> {
-    let current_url = url::Url::parse(current).map_err(|e| DownloadError::InvalidUrl(format!("{current}: {e}")))?;
+    let current_url = url::Url::parse(current)
+        .map_err(|e| DownloadError::InvalidUrl(format!("{current}: {e}")))?;
     let next = current_url
         .join(location)
         .map_err(|e| DownloadError::InvalidUrl(format!("redirect {location}: {e}")))?;
     if !matches!(next.scheme(), "http" | "https") {
-        return Err(DownloadError::InvalidUrl(format!("redirect to unsupported scheme: {next}")));
+        return Err(DownloadError::InvalidUrl(format!(
+            "redirect to unsupported scheme: {next}"
+        )));
     }
     if current_url.scheme() == "https" && next.scheme() == "http" {
-        return Err(DownloadError::InvalidUrl(format!("redirect downgrades https to http: {next}")));
+        return Err(DownloadError::InvalidUrl(format!(
+            "redirect downgrades https to http: {next}"
+        )));
     }
     if !next.username().is_empty() || next.password().is_some() {
-        return Err(DownloadError::InvalidUrl(format!("redirect contains credentials: {next}")));
+        return Err(DownloadError::InvalidUrl(format!(
+            "redirect contains credentials: {next}"
+        )));
     }
     let current_host = current_url.host_str().unwrap_or("");
     let next_host = next.host_str().unwrap_or("");
     if !url_host_is_local(current_host) && url_host_is_local(next_host) {
-        return Err(DownloadError::InvalidUrl(format!("redirect to local/private host rejected: {next}")));
+        return Err(DownloadError::InvalidUrl(format!(
+            "redirect to local/private host rejected: {next}"
+        )));
     }
     Ok(next.to_string())
 }
@@ -140,6 +149,8 @@ pub struct HttpDownloader {
     timeout_connect: Duration,
     timeout_read: Duration,
     timeout_write: Duration,
+    #[cfg(test)]
+    test_tls: Option<std::sync::Arc<rustls::ClientConfig>>,
 }
 
 impl Default for HttpDownloader {
@@ -148,6 +159,8 @@ impl Default for HttpDownloader {
             timeout_connect: Duration::from_secs(20),
             timeout_read: Duration::from_secs(60),
             timeout_write: Duration::from_secs(60),
+            #[cfg(test)]
+            test_tls: None,
         }
     }
 }
@@ -165,13 +178,17 @@ impl HttpDownloader {
     }
 
     fn agent(&self) -> ureq::Agent {
-        ureq::AgentBuilder::new()
+        let builder = ureq::AgentBuilder::new()
             .timeout_connect(self.timeout_connect)
             .timeout_read(self.timeout_read)
             .timeout_write(self.timeout_write)
             .redirects(0)
-            .try_proxy_from_env(true)
-            .build()
+            .try_proxy_from_env(!cfg!(test));
+        #[cfg(test)]
+        if let Some(config) = &self.test_tls {
+            return builder.tls_config(config.clone()).build();
+        }
+        builder.build()
     }
 }
 
@@ -200,10 +217,14 @@ impl Downloader for HttpDownloader {
                 Err(ureq::Error::Status(416, _)) => return Err(DownloadError::RangeNotSatisfiable),
                 Err(ureq::Error::Status(code, r)) if is_redirect(code) => {
                     if hop == 5 {
-                        return Err(DownloadError::InvalidUrl(format!("too many redirects from {url}")));
+                        return Err(DownloadError::InvalidUrl(format!(
+                            "too many redirects from {url}"
+                        )));
                     }
                     let location = r.header("Location").ok_or_else(|| {
-                        DownloadError::InvalidUrl(format!("redirect {code} without Location from {current}"))
+                        DownloadError::InvalidUrl(format!(
+                            "redirect {code} without Location from {current}"
+                        ))
                     })?;
                     current = validate_redirect(&current, location)?;
                     continue;
@@ -213,7 +234,9 @@ impl Downloader for HttpDownloader {
             };
             if is_redirect(result.status()) {
                 if hop == 5 {
-                    return Err(DownloadError::InvalidUrl(format!("too many redirects from {url}")));
+                    return Err(DownloadError::InvalidUrl(format!(
+                        "too many redirects from {url}"
+                    )));
                 }
                 let location = result.header("Location").ok_or_else(|| {
                     DownloadError::InvalidUrl(format!(
@@ -227,10 +250,13 @@ impl Downloader for HttpDownloader {
             response = Some(result);
             break;
         }
-        let response = response.ok_or_else(|| DownloadError::InvalidUrl(format!("too many redirects from {url}")))?;
+        let response = response
+            .ok_or_else(|| DownloadError::InvalidUrl(format!("too many redirects from {url}")))?;
         let status = response.status();
         let content_range = response.header("Content-Range").map(|s| s.to_string());
-        let content_length = response.header("Content-Length").and_then(|v| v.trim().parse::<u64>().ok());
+        let content_length = response
+            .header("Content-Length")
+            .and_then(|v| v.trim().parse::<u64>().ok());
         let mut reader = response.into_reader();
         let written = io::copy(&mut reader, sink)?;
         let total_bytes = match (&content_range, content_length) {
@@ -238,7 +264,12 @@ impl Downloader for HttpDownloader {
             (None, Some(len)) if status == 200 => Some(len),
             _ => None,
         };
-        Ok(DownloadResponse { status, content_range, total_bytes, bytes_written: written })
+        Ok(DownloadResponse {
+            status,
+            content_range,
+            total_bytes,
+            bytes_written: written,
+        })
     }
 }
 
@@ -255,7 +286,9 @@ impl LocalFileDownloader {
     }
 
     pub fn rooted(root: impl Into<PathBuf>) -> Self {
-        Self { root: Some(root.into()) }
+        Self {
+            root: Some(root.into()),
+        }
     }
 
     fn resolve(&self, url: &str) -> Result<PathBuf, DownloadError> {
@@ -328,11 +361,19 @@ impl Downloader for LocalFileDownloader {
                 if start > total || (end != u64::MAX && end >= total && start >= total) {
                     return Err(DownloadError::RangeNotSatisfiable);
                 }
-                let end = if end == u64::MAX { total.saturating_sub(1) } else { end.min(total.saturating_sub(1)) };
+                let end = if end == u64::MAX {
+                    total.saturating_sub(1)
+                } else {
+                    end.min(total.saturating_sub(1))
+                };
                 file.seek(SeekFrom::Start(start))?;
                 let want = end.saturating_sub(start) + 1;
                 let written = io::copy(&mut file.take(want), sink)?;
-                let last = if written == 0 { start } else { start + written - 1 };
+                let last = if written == 0 {
+                    start
+                } else {
+                    start + written - 1
+                };
                 (206, Some(format!("bytes {start}-{last}/{total}")), written)
             }
             None => {
@@ -340,7 +381,146 @@ impl Downloader for LocalFileDownloader {
                 (200, None, written)
             }
         };
-        Ok(DownloadResponse { status, content_range, total_bytes: Some(total), bytes_written: written })
+        Ok(DownloadResponse {
+            status,
+            content_range,
+            total_bytes: Some(total),
+            bytes_written: written,
+        })
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{sha256_hex, ModelCatalog, ModelError, ModelManager};
+    use cyime_protocol::XdgPaths;
+    use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+    use rustls::{ClientConfig, RootCertStore, ServerConfig, ServerConnection, StreamOwned};
+    use std::io::{BufRead, BufReader};
+    use std::net::TcpListener;
+    use std::process::Command;
+    use std::sync::Arc;
+
+    #[allow(deprecated)]
+    fn test_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+        Arc::new(rustls::crypto::ring::default_provider())
+    }
+
+    // The issuing certificate and key exist only in this test's temporary
+    // directory. Neither the machine trust store nor release clients change.
+    #[test]
+    fn https_install_integrity_and_offline_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("key.pem");
+        let cert = dir.path().join("local.pem");
+        let output = Command::new("openssl")
+            .args([
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-days",
+                "1",
+                "-subj",
+                "/CN=localhost",
+                "-addext",
+                "subjectAltName=IP:127.0.0.1",
+                "-addext",
+                "basicConstraints=critical,CA:FALSE",
+                "-keyout",
+            ])
+            .arg(&key)
+            .arg("-out")
+            .arg(&cert)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "unable to create test certificate");
+        let cert = CertificateDer::from_pem_file(cert).unwrap();
+        let key = PrivateKeyDer::from_pem_file(key).unwrap();
+        let mut roots = RootCertStore::empty();
+        roots.add(cert.clone()).unwrap();
+        let provider = test_crypto_provider();
+        let tls = Arc::new(
+            ClientConfig::builder_with_provider(provider.clone())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        );
+        let server = Arc::new(
+            ServerConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![cert], key)
+                .unwrap(),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://{}/fixture.bin", listener.local_addr().unwrap());
+        let body = b"test-model";
+        let hash = sha256_hex(body);
+        let make = |name: &str, digest: &str, offline: bool| {
+            let catalog = ModelCatalog::from_json_str(&serde_json::json!({"models":[{
+                "id":"fixture", "name":"fixture", "version":"v1", "category":"association",
+                "runtime":"local", "files":["fixture.bin"],
+                "downloads":[{"file":"fixture.bin", "urls":[url], "size_bytes":body.len(), "sha256":digest}]
+            }]}).to_string()).unwrap();
+            let mut http = HttpDownloader::new().with_timeout(Duration::from_secs(3));
+            http.test_tls = Some(tls.clone());
+            ModelManager::new(
+                XdgPaths::under(dir.path().join(name)),
+                catalog,
+                Box::new(http),
+                offline,
+            )
+        };
+        let mut offline = make("offline", &hash, true);
+        assert!(matches!(
+            offline.install("fixture"),
+            Err(ModelError::Offline(_))
+        ));
+        let local = dir.path().join("local");
+        std::fs::create_dir(&local).unwrap();
+        std::fs::write(local.join("fixture.bin"), body).unwrap();
+        offline.install_from_dir("fixture", &local).unwrap();
+        assert!(offline.verify("fixture").unwrap().ok);
+
+        let mut online = make("online", &hash, false);
+        let mut mismatch = make("mismatch", &sha256_hex(b"other"), false);
+        let serve = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(4)))
+                    .unwrap();
+                let conn = ServerConnection::new(server.clone()).unwrap();
+                let mut stream = StreamOwned::new(conn, socket);
+                let mut request = BufReader::new(&mut stream);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    assert!(request.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .unwrap();
+                stream.write_all(body).unwrap();
+                stream.flush().unwrap();
+            }
+        });
+        online.install("fixture").unwrap();
+        assert!(online.verify("fixture").unwrap().ok);
+        let err = mismatch.install("fixture").unwrap_err();
+        assert!(err.to_string().contains("checksum mismatch"), "{err}");
+        assert!(mismatch.installed_dir("fixture").is_none());
+        serve.join().unwrap();
+    }
+}

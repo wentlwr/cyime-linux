@@ -24,7 +24,7 @@ this file is a summary, not a replacement for them.
 | snappy | Fetched as a librime submodule, not bundled | BSD-3-Clause | Compression dependency of librime |
 | rime-system data | Generated `crates/cyime-core/resources/wubi86_dict.tsv` | Apache-2.0 | Derived from rime-system `wubi86.dict.yaml` |
 | rime-ice data | Generated `crates/cyime-core/resources/pinyin_dict.tsv` | GPL-3.0 | Derived from rime-ice pinyin dictionaries |
-| sherpa-onnx runtime | `third_party/sherpa-onnx/lib` | Apache-2.0 (upstream project) | v2.0.3 prebuilt shared libraries |
+| sherpa-onnx runtime | `third_party/sherpa-onnx/lib` | Apache-2.0 (upstream project) | v2.0.3 Linux x86-64 CPU libraries from fcitx5-vinput 2.5.0, built without TTS ([C API](https://github.com/k2-fsa/sherpa-onnx/tree/v2.0.3/sherpa-onnx/c-api/c-api.h)) |
 | ONNX Runtime | `third_party/sherpa-onnx/lib/libonnxruntime.so` | MIT (upstream project) | 1.28.2 runtime bundled with sherpa-onnx |
 | Vinput X-ASR model | `data/models/speech-vinput-xasr` | License not bundled in this repository | Confirm upstream model license before redistribution |
 

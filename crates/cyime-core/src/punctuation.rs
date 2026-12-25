@@ -39,10 +39,7 @@ pub(crate) fn should_full_width(
         PunctuationMode::Ascii => full_width_toggle,
         PunctuationMode::FullWidth => true,
         PunctuationMode::FollowMode => {
-            let disabled = cfg
-                .disabled_schemas
-                .iter()
-                .any(|s| s == schema_id);
+            let disabled = cfg.disabled_schemas.iter().any(|s| s == schema_id);
             if disabled {
                 full_width_toggle
             } else {

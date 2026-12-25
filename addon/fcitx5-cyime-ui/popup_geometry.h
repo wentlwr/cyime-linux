@@ -6,8 +6,48 @@
 #include <QSize>
 
 #include <algorithm>
+#include <cmath>
 
 namespace cyime_ui {
+
+// Turns a Surface-relative cursor rectangle (the Wayland RelativeRect form,
+// already scaled by ic->scaleFactor()) into a global logical cursor rect using
+// the active window's client geometry reported by the compositor.
+inline QRect relativeCursorToGlobal(const QRect &clientGeometry,
+                                    const QRect &relativeCursor,
+                                    double scaleFactor) {
+    if (clientGeometry.width() <= 0 || clientGeometry.height() <= 0 ||
+        (relativeCursor.width() <= 0 && relativeCursor.height() <= 0)) {
+        return {};
+    }
+    double scale = scaleFactor;
+    if (!(scale > 0.0) || !std::isfinite(scale)) {
+        scale = 1.0;
+    }
+    const int x = clientGeometry.x() +
+                  qRound(static_cast<double>(relativeCursor.x()) / scale);
+    const int y = clientGeometry.y() +
+                  qRound(static_cast<double>(relativeCursor.y()) / scale);
+    const int w = std::max(
+        1, qRound(static_cast<double>(relativeCursor.width()) / scale));
+    const int h = std::max(
+        1, qRound(static_cast<double>(relativeCursor.height()) / scale));
+    return QRect(x, y, w, h);
+}
+
+// Reserve the larger uninterrupted vertical space next to the visible bar.
+// Shrinking the secondary panel here keeps its controls and the bar accessible.
+inline QRect panelArea(const QRect &screen, const QRect &bar, int gap) {
+    const QRect occupied = screen.intersected(bar);
+    if (occupied.isEmpty()) {
+        return screen;
+    }
+    const int above = occupied.top() - screen.top();
+    const int below = screen.bottom() - occupied.bottom();
+    const int height = std::max(1, std::max(above, below) - gap);
+    const int y = above >= below ? screen.top() : screen.bottom() - height + 1;
+    return QRect(screen.left(), y, screen.width(), height);
+}
 
 // Places a popup next to an absolute cursor rect in the same logical
 // coordinate space as the screen's available geometry. Without a usable

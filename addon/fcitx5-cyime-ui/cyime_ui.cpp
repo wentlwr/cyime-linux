@@ -2,6 +2,7 @@
 #include "popup_geometry.h"
 #include "theme_config.h"
 #include "symbol_data.h"
+#include "wayland_window_tracker.h"
 
 #include <fcitx-utils/key.h>
 #include <fcitx-utils/keysym.h>
@@ -174,6 +175,7 @@ fcitx::CyimeUI::CyimeUI(fcitx::AddonManager *manager)
             tracked_ = ic->watch();
             refreshPanel(ic);
         }
+        startWindowTracker();
     } else {
         FCITX_WARN() << "cyime-ui: Qt6 GUI unavailable, UI addon inactive";
     }
@@ -445,18 +447,7 @@ void fcitx::CyimeUI::watchEvents() {
                 if (event.inputContext() != tracked_.get()) {
                     return;
                 }
-                if (barView_ && barView_->isVisible()) {
-                    positionBar();
-                }
-                if (extendedView_ && extendedView_->isVisible()) {
-                    positionExtended();
-                }
-                if (dictationView_ && dictationView_->isVisible()) {
-                    positionDictation();
-                }
-                if (symbolView_ && symbolView_->isVisible()) {
-                    positionSymbol();
-                }
+                repositionVisiblePanels();
             }));
 
     watchers_.emplace_back(
@@ -853,6 +844,39 @@ static QScreen *screenForCursor(const QRect &cursor) {
     return primary;
 }
 
+void fcitx::CyimeUI::startWindowTracker() {
+    if (!instance_ || qEnvironmentVariable("CYIME_WAYLAND_TRACKING") == QStringLiteral("0")) {
+        return;
+    }
+    if (!windowTracker_) {
+        windowTracker_ = std::make_unique<cyime_ui::WaylandWindowTracker>(
+            &instance_->eventLoop(), [this]() { onWaylandWindowChanged(); });
+    }
+    windowTracker_->start();
+}
+
+void fcitx::CyimeUI::onWaylandWindowChanged() {
+    repositionVisiblePanels();
+}
+
+void fcitx::CyimeUI::repositionVisiblePanels() {
+    if (!engine_ || suspended_) {
+        return;
+    }
+    if (barView_ && barView_->isVisible()) {
+        positionBar();
+    }
+    if (extendedView_ && extendedView_->isVisible()) {
+        positionExtended();
+    }
+    if (dictationView_ && dictationView_->isVisible()) {
+        positionDictation();
+    }
+    if (symbolView_ && symbolView_->isVisible()) {
+        positionSymbol();
+    }
+}
+
 void fcitx::CyimeUI::placeNearCursor(fcitx::InputContext *ic,
                                      QQuickView *view, int gap,
                                      bool preferBelow) {
@@ -865,10 +889,29 @@ void fcitx::CyimeUI::placeNearCursor(fcitx::InputContext *ic,
         const fcitx::Rect &rect = ic->cursorRect();
         const bool relative =
             ic->capabilityFlags().test(fcitx::CapabilityFlag::RelativeRect);
-        if ((rect.width() > 0 || rect.height() > 0) && !relative) {
-            hasCursor = true;
-            cursor = QRect(rect.left(), rect.top(), rect.width(),
-                           rect.height());
+        if (rect.width() > 0 || rect.height() > 0) {
+            if (!relative) {
+                hasCursor = true;
+                cursor = QRect(rect.left(), rect.top(), rect.width(),
+                               rect.height());
+            } else if (windowTracker_) {
+                const cyime_ui::WaylandWindowGeometry clientGeometry =
+                    windowTracker_->activeClientGeometry();
+                if (clientGeometry.valid) {
+                    const QRect globalCursor =
+                        cyime_ui::relativeCursorToGlobal(
+                            QRect(clientGeometry.x, clientGeometry.y,
+                                  clientGeometry.width,
+                                  clientGeometry.height),
+                            QRect(rect.left(), rect.top(), rect.width(),
+                                  rect.height()),
+                            ic->scaleFactor());
+                    if (!globalCursor.isEmpty()) {
+                        hasCursor = true;
+                        cursor = globalCursor;
+                    }
+                }
+            }
         }
     }
     QScreen *screen = hasCursor ? screenForCursor(cursor)
@@ -876,9 +919,19 @@ void fcitx::CyimeUI::placeNearCursor(fcitx::InputContext *ic,
     if (!screen) {
         return;
     }
+    QRect area = screen->availableGeometry();
+    if ((view == extendedView_.get() || view == symbolView_.get()) &&
+        barView_ && barView_->isVisible()) {
+        area = cyime_ui::panelArea(area, barView_->geometry(), gap);
+    }
+    QSize size = view->size();
+    if (auto *root = view->rootObject(); root && view != dictationView_.get()) {
+        setItemProperty(root, "availableWidth", area.width());
+        setItemProperty(root, "availableHeight", area.height());
+        size = root->size().toSize();
+    }
     const QPoint pos = cyime_ui::placePopup(
-        screen->availableGeometry(), cursor,
-        QSize(view->width(), view->height()), hasCursor, gap, preferBelow);
+        area, cursor, size, hasCursor, gap, preferBelow);
     view->setPosition(pos);
 }
 
@@ -887,6 +940,12 @@ void fcitx::CyimeUI::positionBar() {
         return;
     }
     placeNearCursor(trackedContext(), barView_.get(), 4, true);
+    if (symbolView_ && symbolView_->isVisible()) {
+        positionSymbol();
+    }
+    if (extendedView_ && extendedView_->isVisible()) {
+        positionExtended();
+    }
 }
 
 void fcitx::CyimeUI::positionExtended() {
@@ -1001,7 +1060,8 @@ void fcitx::CyimeUI::onSymbolChosen(const QString &text) {
     if (!ic) {
         return;
     }
-    if (!ic->inputPanel().preedit().empty()) {
+    if (!ic->inputPanel().preedit().empty() || ic->inputPanel().candidateList() ||
+        !ic->inputPanel().clientPreedit().empty()) {
         ic->reset();
     }
     ic->commitString(text.toStdString());
@@ -1166,6 +1226,7 @@ void fcitx::CyimeUI::suspend() {
 
 void fcitx::CyimeUI::resume() {
     suspended_ = false;
+    startWindowTracker();
     if (fcitx::InputContext *ic = trackedContext()) {
         refreshPanel(ic);
     }

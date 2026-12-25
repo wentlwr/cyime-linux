@@ -90,8 +90,8 @@ impl XdgPaths {
         let state_home = env_path("XDG_STATE_HOME").unwrap_or_else(|| home.join(".local/state"));
         let cache_home = env_path("XDG_CACHE_HOME").unwrap_or_else(|| home.join(".cache"));
         let runtime_dir = env_path("XDG_RUNTIME_DIR").unwrap_or_else(|| state_home.join("run"));
-        let system_data = env_path("CYIME_SYSTEM_DATA_DIR")
-            .unwrap_or_else(|| PathBuf::from(SYSTEM_DATA_DIR));
+        let system_data =
+            env_path("CYIME_SYSTEM_DATA_DIR").unwrap_or_else(|| PathBuf::from(SYSTEM_DATA_DIR));
         XdgPaths {
             home_override: None,
             config_home,
@@ -305,4 +305,25 @@ pub fn atomic_write(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()>
         let _ = std::fs::remove_file(&tmp);
     }
     outcome
+}
+
+/// Lock the stable sibling of the user dictionary across atomic replacements.
+/// The caller holds the returned file through read/modify/write or restore.
+pub fn lock_user_dict(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    if let Some(parent) = path.parent() {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)?;
+    }
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path.with_extension("json.lock"))?;
+    fs2::FileExt::lock_exclusive(&file)?;
+    Ok(file)
 }

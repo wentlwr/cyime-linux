@@ -33,6 +33,8 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
 fs2 = { workspace = true }
-chrono = { workspace = true }
 libc = { workspace = true }
 
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -23,15 +23,11 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-ANDROID_DATA = Path(
-    "/mnt/software/Code/IME/CyIME/app/src/main/java/com/kingzcheung/xime/data"
-)
-DEFAULT_SYMBOL_DATA = ANDROID_DATA / "SymbolData.kt"
-DEFAULT_EMOJI_DATA = ANDROID_DATA / "EmojiData.kt"
-DEFAULT_KAOMOJI_DATA = ANDROID_DATA / "KaomojiData.kt"
-DEFAULT_EMAIL_SUFFIXES = Path(
-    "/mnt/software/Code/IME/CyIME/app/src/main/java/com/kingzcheung/xime/service/EmailSuffixes.kt"
-)
+ANDROID_SOURCE = REPO_ROOT.parent / "CyIME/app/src/main/java/com/kingzcheung/xime"
+DEFAULT_SYMBOL_DATA = ANDROID_SOURCE / "data/SymbolData.kt"
+DEFAULT_EMOJI_DATA = ANDROID_SOURCE / "data/EmojiData.kt"
+DEFAULT_KAOMOJI_DATA = ANDROID_SOURCE / "data/KaomojiData.kt"
+DEFAULT_EMAIL_SUFFIXES = ANDROID_SOURCE / "service/EmailSuffixes.kt"
 DEFAULT_OUTPUT = REPO_ROOT / "crates/cyime-core/resources/symbols.tsv"
 
 HEADER_LINES = (
